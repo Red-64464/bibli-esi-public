@@ -3,6 +3,9 @@ import { supabase } from "./lib/supabase";
 import { coverUrl } from "./lib/covers";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AnimatePresence, useIsPresent, useReducedMotion } from "motion/react";
+import * as m from "motion/react-m";
+import { backdropMotion, dialogMotion, disclosureMotion, pageMotion, popoverMotion, resultsMotion } from "./lib/motion";
 import {
   readPracticalInfo,
   readPublicCatalogue,
@@ -29,7 +32,6 @@ import {
   Moon,
   Download,
   AlertTriangle,
-  ChevronUp,
 } from "lucide-react";
 
 const PAGE_SIZE = 24;
@@ -141,11 +143,11 @@ function BookListRow({ livre, onClick, priority = false }) {
 
   return (
     <div
-      onClick={() => onClick(livre)}
+      onClick={(event) => onClick(livre, event.currentTarget)}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          onClick(livre);
+          onClick(livre, event.currentTarget);
         }
       }}
       role="button"
@@ -197,11 +199,11 @@ function BookCard({ livre, onClick, priority = false }) {
 
   return (
     <div
-      onClick={() => onClick(livre)}
+      onClick={(event) => onClick(livre, event.currentTarget)}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          onClick(livre);
+          onClick(livre, event.currentTarget);
         }
       }}
       role="button"
@@ -252,8 +254,9 @@ function BookCard({ livre, onClick, priority = false }) {
 
 /* ─── Modal détail livre ────────────────────────────────────────── */
 
-function BookModal({ livre, onClose }) {
+function BookModal({ livre, onClose, onRestoreFocus }) {
   const [coverFailed, setCoverFailed] = useState(false);
+  const isPresent = useIsPresent();
   const statut = getStatut(livre);
   const c = STATUT_CONFIG[statut] ?? STATUT_CONFIG.disponible;
   const Icon = c.Icon;
@@ -278,10 +281,13 @@ function BookModal({ livre, onClose }) {
       : 0;
 
   return (
-    <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <Dialog.Portal>
-      <Dialog.Overlay className="library-dialog-overlay" />
-      <Dialog.Content className="library-dialog" aria-describedby={undefined}>
+    <Dialog.Root open={isPresent} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <Dialog.Portal forceMount>
+      <Dialog.Overlay asChild>
+        <m.div className="library-dialog-overlay" {...backdropMotion} />
+      </Dialog.Overlay>
+      <Dialog.Content asChild aria-describedby={undefined} onCloseAutoFocus={onRestoreFocus}>
+        <m.div className="library-dialog" {...dialogMotion} inert={isPresent ? undefined : ""}>
         {/* Bouton fermer */}
         <Dialog.Close asChild>
         <button
@@ -436,6 +442,7 @@ function BookModal({ livre, onClose }) {
             ))}
           </div>
         )}
+        </m.div>
       </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -670,6 +677,7 @@ function HorairesSection({ status }) {
     prochainEvenement,
   } = status;
   const [collapsed, setCollapsed] = useState(false);
+  const reduceMotion = useReducedMotion();
 
   if (loading) return null;
   if (!hoursMap || Object.keys(hoursMap).length === 0) return null;
@@ -728,16 +736,16 @@ function HorairesSection({ status }) {
             )}
           </div>
 
-          {collapsed ? (
-            <ChevronDown className="w-4 h-4 text-biblio-muted flex-shrink-0 ml-2" />
-          ) : (
-            <ChevronUp className="w-4 h-4 text-biblio-muted flex-shrink-0 ml-2" />
-          )}
+          <ChevronDown className={`w-4 h-4 text-biblio-muted flex-shrink-0 ml-2 transition-transform duration-300 ${collapsed ? "" : "rotate-180"}`} />
         </button>
 
         {/* Corps */}
+        <AnimatePresence initial={false}>
         {!collapsed && (
-          <div className="border-t border-white/10">
+          <m.div
+            {...(reduceMotion ? {} : disclosureMotion)}
+            className="overflow-hidden border-t border-white/10"
+          >
             {/* Bandeau fermeture exceptionnelle */}
             {fermetureExcep && (
               <div className="flex items-start gap-3 bg-red-500/10 border-b border-red-500/20 px-5 py-4">
@@ -817,16 +825,33 @@ function HorairesSection({ status }) {
                 );
               })}
             </div>
-          </div>
+          </m.div>
         )}
+        </AnimatePresence>
       </div>
     </section>
   );
 }
 
+function PublicScreen({ name, className, children }) {
+  const isPresent = useIsPresent();
+  const reduceMotion = useReducedMotion();
+
+  return (
+    <m.main
+      className={className}
+      data-page-motion={name}
+      inert={isPresent ? undefined : ""}
+      {...(reduceMotion ? {} : pageMotion)}
+    >
+      {children}
+    </m.main>
+  );
+}
+
 function HorairesPage({ status, onBack }) {
   return (
-    <main className="w-full max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-10 flex-1">
+    <PublicScreen name="horaires" className="w-full max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-10 flex-1">
       <button
         type="button"
         onClick={onBack}
@@ -855,18 +880,19 @@ function HorairesPage({ status, onBack }) {
       </div>
 
       <HorairesSection status={status} />
-    </main>
+    </PublicScreen>
   );
 }
 
 /* ─── Pagination ────────────────────────────────────────────────── */
 
 function Pagination({ page, totalPages, setPage }) {
+  const reduceMotion = useReducedMotion();
   if (totalPages <= 1) return null;
 
   const goTo = (p) => {
     setPage(p);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
   };
 
   // Build page buttons with ellipsis: always show first, last, current ±1
@@ -940,6 +966,7 @@ function Pagination({ page, totalPages, setPage }) {
 
 function App() {
   const queryClient = useQueryClient();
+  const reduceMotion = useReducedMotion();
   const {
     data: catalogueResult,
     isLoading: loading,
@@ -963,7 +990,7 @@ function App() {
   const [tri, setTri] = useState("titre");
   const [showFilters, setShowFilters] = useState(false);
   const [livreSelectionne, setLivreSelectionne] = useState(null);
-  const [scrollY, setScrollY] = useState(0);
+  const [showScrollTop, setShowScrollTop] = useState(false);
   const [vue, setVue] = useState(() => localStorage.getItem("vue") || "grille");
   const [theme, setTheme] = useState(
     () => localStorage.getItem("theme") || "light",
@@ -971,6 +998,7 @@ function App() {
   const [page, setPage] = useState(1);
   const [installPrompt, setInstallPrompt] = useState(null);
   const searchRef = useRef(null);
+  const bookTrigger = useRef(null);
   const hoursStatus = useLibraryHoursStatus();
   const [pageView, setPageView] = useState(() =>
     window.location.hash === "#horaires" ? "horaires" : "catalogue",
@@ -979,14 +1007,19 @@ function App() {
   const goToCatalogue = useCallback(() => {
     window.location.hash = "catalogue";
     setPageView("catalogue");
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo(0, 0);
   }, []);
 
   const goToHours = useCallback(() => {
     window.location.hash = "horaires";
     setPageView("horaires");
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo(0, 0);
   }, []);
+
+  const openBook = (livre, trigger) => {
+    bookTrigger.current = trigger;
+    setLivreSelectionne(livre);
+  };
 
   /* ── Thème ── */
   useEffect(() => {
@@ -1021,7 +1054,8 @@ function App() {
 
   /* ── Scroll tracker ── */
   useEffect(() => {
-    const onScroll = () => setScrollY(window.scrollY);
+    const onScroll = () => setShowScrollTop(window.scrollY > 300);
+    onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
@@ -1164,6 +1198,7 @@ function App() {
     () => livresFiltres.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
     [livresFiltres, page],
   );
+  const resultsKey = JSON.stringify([vue, page, loading, livresAffiches.map((livre) => livre.id)]);
 
   const handleInstall = useCallback(async () => {
     if (!installPrompt) return;
@@ -1286,7 +1321,9 @@ function App() {
           </div>
 
           {/* Barre catalogue : recherche + filtres + tri */}
+          <AnimatePresence initial={false}>
           {pageView === "catalogue" && (
+          <m.div key="catalogue-intro" {...(reduceMotion ? {} : pageMotion)}>
             <section className="public-hero" aria-label="Bienvenue à la bibliothèque">
               <div>
                 <p className="library-eyebrow">Bibliothèque étudiante · ESI</p>
@@ -1295,19 +1332,7 @@ function App() {
               </div>
               <div className="public-hero-index"><span className="library-live-dot" aria-hidden="true" /><span>Disponibilités mises à jour en direct</span></div>
             </section>
-          )}
-          <div className="min-h-0">
-            <div
-              className={`grid transition-[grid-template-rows,opacity] duration-200 ${
-                pageView === "catalogue"
-                  ? "grid-rows-[1fr] opacity-100"
-                  : "grid-rows-[0fr] opacity-0"
-              }`}
-            >
-              <div className="overflow-hidden">
                 <div className="public-controls mt-3 flex w-full flex-col gap-2 sm:flex-row sm:items-center">
-              {pageView === "catalogue" && (
-                <>
                   {/* Recherche avec autocomplete */}
                   <div className="relative min-w-0 flex-1" ref={searchRef}>
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-biblio-muted pointer-events-none" />
@@ -1335,8 +1360,12 @@ function App() {
                       </button>
                     )}
                     {/* Dropdown suggestions */}
+                    <AnimatePresence>
                     {showSuggestions && (
-                      <div className="absolute top-full left-0 right-0 mt-1 bg-biblio-card border border-white/10 rounded-xl shadow-2xl z-50 overflow-hidden">
+                      <m.div
+                        {...popoverMotion}
+                        className="absolute top-full left-0 right-0 mt-1 bg-biblio-card border border-white/10 rounded-xl shadow-2xl z-50 overflow-hidden"
+                      >
                         {suggestions.map((s) => (
                           <button
                             key={s.id}
@@ -1356,8 +1385,9 @@ function App() {
                             )}
                           </button>
                         ))}
-                      </div>
+                      </m.div>
                     )}
+                    </AnimatePresence>
                   </div>
 
                   {/* Bouton filtres */}
@@ -1370,6 +1400,7 @@ function App() {
                     }`}
                     aria-label="Filtres"
                     aria-expanded={showFilters}
+                    aria-controls="catalogue-filtres"
                   >
                     <SlidersHorizontal className="w-4 h-4" />
                     <span className="hidden sm:inline">Filtres</span>
@@ -1393,17 +1424,20 @@ function App() {
                     </select>
                     <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 text-biblio-muted pointer-events-none" />
                   </div>
-                </>
-              )}
                 </div>
-              </div>
-            </div>
-          </div>
+          </m.div>
+          )}
+          </AnimatePresence>
         </div>
 
         {/* ── Panneau filtres ── */}
+        <AnimatePresence>
         {pageView === "catalogue" && showFilters && (
-          <div className="border-t border-white/10 bg-biblio-bg/60 backdrop-blur-sm">
+          <m.div
+            {...(reduceMotion ? {} : disclosureMotion)}
+            id="catalogue-filtres"
+            className="overflow-hidden border-t border-white/10 bg-biblio-bg/60 backdrop-blur-sm"
+          >
             <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4">
               <div className="flex flex-wrap gap-4 items-end">
                 {/* Disponibilité */}
@@ -1524,15 +1558,17 @@ function App() {
                 )}
               </div>
             </div>
-          </div>
+          </m.div>
         )}
+        </AnimatePresence>
       </header>
 
       {/* ── Contenu principal ── */}
+      <AnimatePresence mode="wait" initial={false}>
       {pageView === "horaires" ? (
-        <HorairesPage status={hoursStatus} onBack={goToCatalogue} />
+        <HorairesPage key="horaires" status={hoursStatus} onBack={goToCatalogue} />
       ) : (
-      <main className="public-main w-full max-w-7xl mx-auto px-4 sm:px-6 py-6 pb-28 flex-1">
+      <PublicScreen key="catalogue" name="catalogue" className="public-main w-full max-w-7xl mx-auto px-4 sm:px-6 py-6 pb-28 flex-1">
         {categories.length > 0 && !recherche && !hasActiveFilters && (
           <section className="public-explore mb-6" aria-label="Explorer le catalogue par catégorie">
             <div className="flex items-center justify-between gap-3">
@@ -1622,6 +1658,7 @@ function App() {
           </div>
         </div>
 
+        <m.div key={resultsKey} {...(reduceMotion ? {} : resultsMotion)}>
         {/* Chargement — skeletons adaptés à la vue */}
         {loading ? (
           vue === "grille" ? (
@@ -1663,36 +1700,35 @@ function App() {
             )}
           </div>
         ) : vue === "grille" ? (
-          <>
             <div className="public-book-grid">
               {livresAffiches.map((livre, index) => (
                 <BookCard
                   key={livre.id}
                   livre={livre}
                   priority={index < 6}
-                  onClick={setLivreSelectionne}
+                  onClick={openBook}
                 />
               ))}
             </div>
-            <Pagination page={page} totalPages={totalPages} setPage={setPage} />
-          </>
         ) : (
-          <>
             <div className="flex flex-col gap-2">
               {livresAffiches.map((livre, index) => (
                 <BookListRow
                   key={livre.id}
                   livre={livre}
                   priority={index < 8}
-                  onClick={setLivreSelectionne}
+                  onClick={openBook}
                 />
               ))}
             </div>
-            <Pagination page={page} totalPages={totalPages} setPage={setPage} />
-          </>
         )}
-      </main>
+        </m.div>
+        {!loading && livresFiltres.length > 0 && (
+          <Pagination page={page} totalPages={totalPages} setPage={setPage} />
+        )}
+      </PublicScreen>
       )}
+      </AnimatePresence>
 
       {/* Footer */}
       <footer className="public-footer border-t border-white/10 py-8 mt-auto">
@@ -1709,23 +1745,33 @@ function App() {
       )}
 
       {/* Scroll to top */}
-      {scrollY > 300 && (
-        <button
-          onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-          className="fixed bottom-6 right-6 z-40 p-3 rounded-full bg-biblio-accent hover:bg-biblio-accent-hover text-white shadow-lg transition-all duration-200 hover:scale-110"
+      <AnimatePresence initial={false}>
+      {showScrollTop && (
+        <m.button
+          {...popoverMotion}
+          onClick={() => window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" })}
+          className="fixed bottom-6 right-6 z-40 p-3 rounded-full bg-biblio-accent hover:bg-biblio-accent-hover text-white shadow-lg"
           aria-label="Remonter en haut"
         >
           <ArrowUp className="w-5 h-5" />
-        </button>
+        </m.button>
       )}
+      </AnimatePresence>
 
       {/* Modal détail */}
+      <AnimatePresence>
       {livreSelectionne && (
         <BookModal
+          key={livreSelectionne.id}
           livre={livreSelectionne}
           onClose={() => setLivreSelectionne(null)}
+          onRestoreFocus={(event) => {
+            event.preventDefault();
+            if (bookTrigger.current?.isConnected) bookTrigger.current.focus({ preventScroll: true });
+          }}
         />
       )}
+      </AnimatePresence>
     </div>
   );
 }

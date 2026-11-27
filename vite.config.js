@@ -13,6 +13,16 @@ export default defineConfig({
     registerType: "prompt",
     injectManifest: { globPatterns: ["**/*.{js,css,html,png,svg,ico,json,woff2}"] },
   })],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          vendor: ["react", "react-dom"],
+          supabase: ["@supabase/supabase-js"],
+        },
+      },
+    },
+  },
   server: {
     proxy: {
       "/covers": {
