@@ -34,7 +34,7 @@ import {
 
 const PAGE_SIZE = 24;
 const PUBLIC_BOOK_COLUMNS =
-  "id,titre,sous_titre,auteur,isbn,editeur,annee,langue,categorie,tags,resume,description,emplacement,nb_exemplaires,exemplaires_total,exemplaires_disponibles,statut,disponible,couverture_url,date_ajout";
+  "id,titre,sous_titre,auteur,isbn,editeur,annee,langue,categorie,tags,resume,description,emplacement,nb_exemplaires,exemplaires_total,exemplaires_disponibles,statut,disponible,couverture_url,date_ajout,nb_pages";
 const PUBLIC_SETTINGS_REFRESH_MS = 60_000;
 const PUBLIC_BOOKS_REFRESH_MS = 60_000;
 const EMPTY_BOOKS = [];
@@ -372,6 +372,15 @@ function BookModal({ livre, onClose }) {
                   </div>
                 </div>
               )}
+              <div className="flex items-start gap-2">
+                <BookOpen className="w-4 h-4 text-biblio-accent mt-0.5 flex-shrink-0" />
+                <div>
+                  <p className="text-xs text-biblio-muted">Pages</p>
+                  <p className="text-sm text-biblio-text">
+                    {livre.nb_pages ? `${livre.nb_pages} pages` : "Non renseigné"}
+                  </p>
+                </div>
+              </div>
             </div>
 
             {/* Exemplaires */}
