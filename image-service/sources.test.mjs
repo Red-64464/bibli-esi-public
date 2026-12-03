@@ -23,6 +23,14 @@ test("caller cannot supply an arbitrary URL, path traversal or oversized identif
     "/covers/v1/storage/%2e%2e.webp",
   ]) assert.equal(sourceFor(path), null);
 });
+test("the BnF fallback preserves an ISBN-10 ending in X", () => {
+  const path = coverUrl({
+    couverture_url: "https://catalogue.bnf.fr/couverture?idArk=ark:/12148/cb34842631j",
+    isbn: "0-030-78946-x",
+  });
+  assert.equal(new URL(path, "https://library.test").searchParams.get("isbn"), "003078946X");
+  assert.ok(sourceFor(path).urls.includes("https://covers.openlibrary.org/b/isbn/003078946X-L.jpg?default=false"));
+});
 test("redirects are limited to HTTPS on actual image providers", () => {
   for (const url of ["http://archive.org/a", "https://archive.org.evil.test/a", "https://127.0.0.1/a", "https://archive.org:8443/a", "https://user:password@archive.org/a"]) assert.equal(allowedSource(url), false);
   assert.equal(allowedSource("https://ia801507.us.archive.org/view_archive.php"), true);

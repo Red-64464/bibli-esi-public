@@ -1,5 +1,7 @@
+import PropTypes from "prop-types";
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { supabase } from "./lib/supabase";
+import { watchPublicTable } from "./lib/realtime";
 import { coverUrl } from "./lib/covers";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -37,30 +39,43 @@ import {
 const PAGE_SIZE = 24;
 const PUBLIC_BOOK_COLUMNS =
   "id,titre,sous_titre,auteur,isbn,editeur,annee,langue,categorie,tags,resume,description,emplacement,nb_exemplaires,exemplaires_total,exemplaires_disponibles,statut,disponible,couverture_url,date_ajout,nb_pages";
-const PUBLIC_SETTINGS_REFRESH_MS = 60_000;
-const PUBLIC_BOOKS_REFRESH_MS = 60_000;
+const HOURS_KEYS = ["library_hours", "library_is_closed", "library_closed_message"];
 const EMPTY_BOOKS = [];
 
-async function fetchPublicCatalogue() {
-  const { data, error } = await supabase
-    .from("bibli_public_livres")
-    .select(PUBLIC_BOOK_COLUMNS)
-    .order("titre", { ascending: true });
-  if (!error) {
-    writePublicCatalogue(data || []).catch(() => {});
-    return { data: data || [], offline: false };
+async function fetchPublicCatalogue({ signal }) {
+  const pageSize = 500;
+  const books = [];
+  try {
+    let total = null;
+    let afterId;
+    do {
+      let query = supabase.from("bibli_public_livres")
+        .select(PUBLIC_BOOK_COLUMNS, afterId ? {} : { count: "exact" })
+        .order("id").limit(pageSize).abortSignal(signal);
+      if (afterId) query = query.gt("id", afterId);
+      const { data, count, error } = await query;
+      signal.throwIfAborted();
+      if (error) throw error;
+      if (!data.length) break;
+      if (!afterId) total = count;
+      books.push(...data);
+      afterId = data.at(-1).id;
+    } while (total === null || books.length < total);
+    books.sort((a, b) => (a.titre || "").localeCompare(b.titre || "", "fr"));
+    writePublicCatalogue(books).catch(() => {});
+    return { data: books, offline: false };
+  } catch (error) {
+    signal.throwIfAborted();
+    const cached = await readPublicCatalogue().catch(() => null);
+    if (cached) return { data: cached, offline: true };
+    throw error;
   }
-  const cached = await readPublicCatalogue().catch(() => null);
-  if (cached) return { data: cached, offline: true };
-  throw error;
 }
 
 /* ─── Helpers statut ────────────────────────────────────────────── */
 
 function getStatut(livre) {
-  if (livre.statut === "reserve") return "reserve";
-  if (livre.statut === "emprunte") return "emprunte";
-  if (livre.statut === "disponible") return "disponible";
+  if (Object.hasOwn(STATUT_CONFIG, livre.statut)) return livre.statut;
   if (livre.disponible === false) return "emprunte";
   return "disponible";
 }
@@ -86,6 +101,16 @@ const STATUT_CONFIG = {
     badge: "bg-amber-400 text-amber-950 border border-amber-200 shadow-md shadow-amber-950/30",
     pill: "bg-yellow-500/10 border-yellow-500/20 text-yellow-400",
     Icon: Clock,
+  },
+  perdu: {
+    label: "Perdu",
+    pill: "book-status book-status--perdu",
+    Icon: XCircle,
+  },
+  en_reparation: {
+    label: "En réparation",
+    pill: "book-status book-status--en_reparation",
+    Icon: AlertTriangle,
   },
 };
 
@@ -508,20 +533,17 @@ function useLibraryHoursStatus() {
     return () => clearInterval(id);
   }, []);
 
-  /* Chargement regulier depuis settings, sans connexion Realtime par visiteur */
+  /* Les horaires sont relus dans la vue publique à chaque changement pertinent. */
   useEffect(() => {
     let cancelled = false;
 
     const fetchAll = async () => {
       try {
-        const { data } = await supabase
+        const { data, error } = await supabase
           .from("bibli_public_settings")
           .select("key,value")
-          .in("key", [
-            "library_hours",
-            "library_is_closed",
-            "library_closed_message",
-          ]);
+          .in("key", HOURS_KEYS);
+        if (error) throw error;
 
         if (!cancelled && data) {
           const row = Object.fromEntries(data.map((r) => [r.key, r.value]));
@@ -559,22 +581,14 @@ function useLibraryHoursStatus() {
     };
 
     fetchAll();
-    const channel = supabase
-      .channel("public-hours-live")
-      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "bibli_settings" }, (payload) => {
-        if (["library_hours", "library_is_closed", "library_closed_message"].includes(payload.new?.key)) fetchAll();
-      })
-      .subscribe();
-
-    const intervalId = setInterval(fetchAll, PUBLIC_SETTINGS_REFRESH_MS);
-    const onFocus = () => fetchAll();
-    window.addEventListener("focus", onFocus);
+    const stop = watchPublicTable({
+      topic: "public-hours-live", table: "bibli_settings", refresh: fetchAll,
+      accepts: change => HOURS_KEYS.includes(change.new?.key ?? change.old?.key),
+    });
 
     return () => {
       cancelled = true;
-      clearInterval(intervalId);
-      window.removeEventListener("focus", onFocus);
-      supabase.removeChannel(channel);
+      stop();
     };
   }, []);
 
@@ -974,7 +988,6 @@ function App() {
   } = useQuery({
     queryKey: ["public-catalogue"],
     queryFn: fetchPublicCatalogue,
-    refetchInterval: PUBLIC_BOOKS_REFRESH_MS,
   });
   const livres = catalogueResult?.data || EMPTY_BOOKS;
   const offlineCatalogue = catalogueResult?.offline === true;
@@ -989,7 +1002,8 @@ function App() {
   });
   const [tri, setTri] = useState("titre");
   const [showFilters, setShowFilters] = useState(false);
-  const [livreSelectionne, setLivreSelectionne] = useState(null);
+  const [selectedId, setSelectedId] = useState(null);
+  const livreSelectionne = selectedId && livres.find(livre => livre.id === selectedId);
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [vue, setVue] = useState(() => localStorage.getItem("vue") || "grille");
   const [theme, setTheme] = useState(
@@ -1018,7 +1032,7 @@ function App() {
 
   const openBook = (livre, trigger) => {
     bookTrigger.current = trigger;
-    setLivreSelectionne(livre);
+    setSelectedId(livre.id);
   };
 
   /* ── Thème ── */
@@ -1070,26 +1084,10 @@ function App() {
   }, []);
 
   /* ── Catalogue live : Query gère le cache, Realtime invalide la requête ── */
-  useEffect(() => {
-    let timer;
-    const invalidateCatalogue = () => {
-      clearTimeout(timer);
-      timer = setTimeout(
-        () => queryClient.invalidateQueries({ queryKey: ["public-catalogue"] }),
-        120,
-      );
-    };
-    const channel = supabase
-      .channel("public-books-live")
-      .on("postgres_changes", { event: "*", schema: "public", table: "bibli_livres" }, invalidateCatalogue)
-      .on("broadcast", { event: "catalogue_changed" }, invalidateCatalogue)
-      .subscribe();
-
-    return () => {
-      clearTimeout(timer);
-      supabase.removeChannel(channel);
-    };
-  }, [queryClient]);
+  useEffect(() => watchPublicTable({
+    topic: "public-books-live", table: "bibli_livres", broadcast: "catalogue_changed",
+    refresh: () => queryClient.invalidateQueries({ queryKey: ["public-catalogue"] }),
+  }), [queryClient]);
 
   /* ── Suggestions de recherche ── */
   useEffect(() => {
@@ -1448,12 +1446,11 @@ function App() {
                   <div className="flex flex-wrap gap-2">
                     {[
                       { val: "all", label: "Tous" },
-                      { val: "disponible", label: "Disponible" },
-                      { val: "emprunte", label: "Emprunté" },
-                      { val: "reserve", label: "Réservé" },
+                      ...Object.entries(STATUT_CONFIG).map(([val, { label }]) => ({ val, label })),
                     ].map((opt) => (
                       <button
                         key={opt.val}
+                        aria-pressed={filtres.disponibilite === opt.val}
                         onClick={() =>
                           setFiltres((f) => ({
                             ...f,
@@ -1764,7 +1761,7 @@ function App() {
         <BookModal
           key={livreSelectionne.id}
           livre={livreSelectionne}
-          onClose={() => setLivreSelectionne(null)}
+          onClose={() => setSelectedId(null)}
           onRestoreFocus={(event) => {
             event.preventDefault();
             if (bookTrigger.current?.isConnected) bookTrigger.current.focus({ preventScroll: true });
@@ -1777,3 +1774,52 @@ function App() {
 }
 
 export default App;
+
+if (import.meta.env.DEV) {
+  const book = PropTypes.shape({
+    id: PropTypes.string.isRequired,
+    titre: PropTypes.string.isRequired,
+    sous_titre: PropTypes.string,
+    auteur: PropTypes.string,
+    categorie: PropTypes.string,
+    couverture_url: PropTypes.string,
+    annee: PropTypes.number,
+    isbn: PropTypes.string,
+    langue: PropTypes.string,
+    nb_pages: PropTypes.number,
+    tags: PropTypes.oneOfType([PropTypes.arrayOf(PropTypes.string), PropTypes.string]),
+    resume: PropTypes.string,
+    statut: PropTypes.string,
+    disponible: PropTypes.bool,
+    exemplaires_total: PropTypes.number,
+    exemplaires_disponibles: PropTypes.number,
+  }).isRequired;
+  const bookCard = { livre: book, onClick: PropTypes.func.isRequired, priority: PropTypes.bool };
+  const day = PropTypes.shape({
+    ouvert: PropTypes.bool,
+    debut: PropTypes.string,
+    fin: PropTypes.string,
+  });
+  const hoursStatus = PropTypes.shape({
+    loading: PropTypes.bool.isRequired,
+    isClosed: PropTypes.bool.isRequired,
+    isOpen: PropTypes.bool.isRequired,
+    closedMsg: PropTypes.string,
+    hoursMap: PropTypes.objectOf(day),
+    todayIdx: PropTypes.number.isRequired,
+    prochainEvenement: PropTypes.shape({
+      type: PropTypes.oneOf(["ouvre", "ferme"]),
+      heure: PropTypes.string,
+    }),
+  }).isRequired;
+
+  StatutBadge.propTypes = { livre: book };
+  BookListRow.propTypes = bookCard;
+  BookCard.propTypes = bookCard;
+  BookModal.propTypes = { livre: book, onClose: PropTypes.func.isRequired, onRestoreFocus: PropTypes.func };
+  FloatingHoursStatus.propTypes = { status: hoursStatus, onOpenHours: PropTypes.func.isRequired };
+  HorairesSection.propTypes = { status: hoursStatus };
+  HorairesPage.propTypes = { status: hoursStatus, onBack: PropTypes.func.isRequired };
+  PublicScreen.propTypes = { name: PropTypes.string.isRequired, className: PropTypes.string, children: PropTypes.node };
+  Pagination.propTypes = { page: PropTypes.number.isRequired, totalPages: PropTypes.number.isRequired, setPage: PropTypes.func.isRequired };
+}

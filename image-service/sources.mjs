@@ -3,7 +3,7 @@ export function sourceFor(path) {
   const url = new URL(path, "http://localhost");
   if ([...url.searchParams.keys()].some(k => k !== "isbn")) return null;
   const isbn = url.searchParams.get("isbn") || "";
-  if (isbn && !/^(?:\d{10}|\d{13})$/.test(isbn)) return null;
+  if (isbn && !/^(?:\d{9}[\dX]|\d{13})$/.test(isbn)) return null;
   let match = url.pathname.match(/^\/covers\/v1\/ol\/(\d{1,12})\.webp$/);
   if (match) return { key: `ol-${match[1]}`, urls: [`https://covers.openlibrary.org/b/id/${match[1]}-L.jpg?default=false`] };
   match = url.pathname.match(/^\/covers\/v1\/bnf\/(cb[a-zA-Z0-9]{1,20})\.webp$/);

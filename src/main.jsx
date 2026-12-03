@@ -1,3 +1,4 @@
+import PropTypes from "prop-types";
 import { Component, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -33,6 +34,10 @@ class AppErrorBoundary extends Component {
       </main>
     );
   }
+}
+
+if (import.meta.env.DEV) {
+  AppErrorBoundary.propTypes = { children: PropTypes.node };
 }
 
 const queryClient = new QueryClient({

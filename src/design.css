@@ -74,11 +74,11 @@ html.theme-light .public-nav button[aria-current="page"], html:not(.theme-light)
 .public-book-info .book-status { border: 0; padding: 0; font-size: 10px; background: transparent; border-radius: 0; }
 .public-book-info .book-status .rounded-full { width: 5px; height: 5px; }
 .book-status { box-shadow: none; border: 1px solid #c5d5c2; background: #eaf0e8; color: #285139; }
-.book-status--emprunte { background: #f6e9e6; border-color: #e0beb9; color: #7c2825; }
-.book-status--reserve { background: #f8efd9; border-color: #dfcea4; color: #70521a; }
+.book-status--emprunte, .book-status--perdu { background: #f6e9e6; border-color: #e0beb9; color: #7c2825; }
+.book-status--reserve, .book-status--en_reparation { background: #f8efd9; border-color: #dfcea4; color: #70521a; }
 html:not(.theme-light) .book-status { background: #25392c; border-color: #44634b; color: #b8d6bb; }
-html:not(.theme-light) .book-status--emprunte { background: #412b28; border-color: #69504b; color: #f1b7ab; }
-html:not(.theme-light) .book-status--reserve { background: #3b3321; border-color: #655b3a; color: #e9d49e; }
+html:not(.theme-light) :is(.book-status--emprunte,.book-status--perdu) { background: #412b28; border-color: #69504b; color: #f1b7ab; }
+html:not(.theme-light) :is(.book-status--reserve,.book-status--en_reparation) { background: #3b3321; border-color: #655b3a; color: #e9d49e; }
 .public-list-row { border-radius: 4px; box-shadow: none; padding: 14px 18px; }
 .public-main .rounded-2xl { border-radius: 7px; }
 .public-main .rounded-xl, .public-main .rounded-lg { border-radius: 5px; }
