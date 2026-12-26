@@ -9,22 +9,42 @@ function compactIsbn(value) {
   return normalize(value).replace(/[\s\p{Pd}]/gu, "");
 }
 
+export function shelfLabel(value) {
+  return typeof value === "string" ? value.replace(/^([1-5])([A-E])$/, "$2$1") : value;
+}
+
+// Seuls les ISBN-13 commençant par 978 possèdent un équivalent court.
+// Conserver la saisie brute pour les recherches partielles.
+function equivalentIsbn(code) {
+  if (!/^\d{9}[\dx]$/.test(code) || code === "0000000000") return "";
+  const check = [...code].reduce((n, c, i) => n + (c === "x" ? 10 : Number(c)) * (10 - i), 0);
+  if (check % 11 !== 0) return "";
+  const base = "978" + code.slice(0, 9);
+  const sum = [...base].reduce((n, c, i) => n + Number(c) * (i % 2 ? 3 : 1), 0);
+  return base + (10 - sum % 10) % 10;
+}
+
 // Les chaînes normalisées sont partagées entre toutes les frappes et les suggestions.
 export function indexCatalogue(books) {
-  return books.map(book => ({
-    book,
-    text: [book.titre, book.sous_titre, book.auteur, book.categorie, book.editeur, book.emplacement, book.tags]
-      .flat().map(normalize).join("\n"),
-    isbn: compactIsbn(book.isbn),
-    added: Date.parse(book.date_ajout) || 0,
-  })).sort((a, b) => compareFr(a.book.titre ?? "", b.book.titre ?? ""));
+  return books.map(book => {
+    const isbn = compactIsbn(book.isbn);
+    return {
+      book,
+      text: [book.titre, book.sous_titre, book.auteur, book.categorie, book.editeur, book.emplacement, shelfLabel(book.emplacement), book.tags]
+        .flat().map(normalize).join("\n"),
+      isbn,
+      equivalent: equivalentIsbn(isbn),
+      added: Date.parse(book.date_ajout) || 0,
+    };
+  }).sort((a, b) => compareFr(a.book.titre ?? "", b.book.titre ?? ""));
 }
 
 export function searchCatalogue(index, search, filters, sort) {
   const query = normalize(search);
   const isbn = compactIsbn(query);
-  const matches = index.filter(({ book, text, isbn: code }) =>
-    (!query || text.includes(query) || (isbn && code.includes(isbn))) &&
+  const equivalent = equivalentIsbn(isbn);
+  const matches = index.filter(({ book, text, isbn: code, equivalent: other }) =>
+    (!query || text.includes(query) || (isbn && (code.includes(isbn) || other === isbn)) || (equivalent && code === equivalent)) &&
     (filters.disponibilite === "all" || bookStatus(book) === filters.disponibilite) &&
     (!filters.categorie || book.categorie === filters.categorie) &&
     (!filters.langue || book.langue === filters.langue) &&

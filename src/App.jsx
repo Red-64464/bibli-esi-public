@@ -3,7 +3,7 @@ import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { supabase } from "./lib/supabase";
 import { watchPublicTable } from "./lib/realtime";
 import { coverUrl } from "./lib/covers";
-import { bookStatus as getStatut, indexCatalogue, libraryClock, readPreference, savePreference, searchCatalogue } from "./lib/catalogue";
+import { bookStatus as getStatut, indexCatalogue, libraryClock, readPreference, savePreference, searchCatalogue, shelfLabel } from "./lib/catalogue";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, useIsPresent, useReducedMotion } from "motion/react";
@@ -418,7 +418,7 @@ function BookModal({ livre, onClose, onRestoreFocus }) {
                   <BookOpen className="w-4 h-4 text-biblio-accent mt-0.5 flex-shrink-0" />
                   <div>
                     <p className="text-xs text-biblio-muted">Étagère</p>
-                    <p className="text-sm text-biblio-text">{livre.emplacement}</p>
+                    <p className="text-sm text-biblio-text">{shelfLabel(livre.emplacement)}</p>
                   </div>
                 </div>
               )}
