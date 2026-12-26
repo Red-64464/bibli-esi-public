@@ -16,6 +16,8 @@ test("catalogue sources use the same restricted service routes", () => {
 });
 test("caller cannot supply an arbitrary URL, path traversal or oversized identifier", () => {
   for (const path of [
+    "//[",
+    "https://library.test/covers/v1/ol/1.webp",
     "/covers/v1/ol/1.webp?url=http://169.254.169.254/",
     "/covers/v1/ol/9999999999999999.webp",
     "/covers/v1/bnf/cb1.webp?isbn=../../etc/passwd",

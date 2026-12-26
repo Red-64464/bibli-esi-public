@@ -1,5 +1,6 @@
 // The URL is derived from a provider identifier, never supplied by the caller.
 export function sourceFor(path) {
+  if (!path?.startsWith("/covers/v1/")) return null;
   const url = new URL(path, "http://localhost");
   if ([...url.searchParams.keys()].some(k => k !== "isbn")) return null;
   const isbn = url.searchParams.get("isbn") || "";

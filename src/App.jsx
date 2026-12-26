@@ -3,6 +3,7 @@ import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { supabase } from "./lib/supabase";
 import { watchPublicTable } from "./lib/realtime";
 import { coverUrl } from "./lib/covers";
+import { bookStatus as getStatut, indexCatalogue, libraryClock, readPreference, savePreference, searchCatalogue } from "./lib/catalogue";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, useIsPresent, useReducedMotion } from "motion/react";
@@ -38,7 +39,7 @@ import {
 
 const PAGE_SIZE = 24;
 const PUBLIC_BOOK_COLUMNS =
-  "id,titre,sous_titre,auteur,isbn,editeur,annee,langue,categorie,tags,resume,description,emplacement,nb_exemplaires,exemplaires_total,exemplaires_disponibles,statut,disponible,couverture_url,date_ajout,nb_pages";
+  "id,titre,sous_titre,auteur,isbn,editeur,annee,langue,categorie,tags,resume,description,emplacement,exemplaires_total,exemplaires_disponibles,statut,disponible,couverture_url,date_ajout";
 const HOURS_KEYS = ["library_hours", "library_is_closed", "library_closed_message"];
 const EMPTY_BOOKS = [];
 
@@ -61,7 +62,6 @@ async function fetchPublicCatalogue({ signal }) {
       books.push(...data);
       afterId = data.at(-1).id;
     } while (total === null || books.length < total);
-    books.sort((a, b) => (a.titre || "").localeCompare(b.titre || "", "fr"));
     writePublicCatalogue(books).catch(() => {});
     return { data: books, offline: false };
   } catch (error) {
@@ -73,12 +73,6 @@ async function fetchPublicCatalogue({ signal }) {
 }
 
 /* ─── Helpers statut ────────────────────────────────────────────── */
-
-function getStatut(livre) {
-  if (Object.hasOwn(STATUT_CONFIG, livre.statut)) return livre.statut;
-  if (livre.disponible === false) return "emprunte";
-  return "disponible";
-}
 
 const STATUT_CONFIG = {
   disponible: {
@@ -159,12 +153,35 @@ function BookListRowSkeleton() {
   );
 }
 
+function useBookCover(livre) {
+  const src = useMemo(() => coverUrl(livre), [livre]);
+  const [failedUrl, setFailedUrl] = useState(null);
+  useEffect(() => {
+    if (!failedUrl) return;
+    if (failedUrl !== src) {
+      setFailedUrl(null);
+      return;
+    }
+    // Une couverture visitée hors ligne doit pouvoir se charger à la reconnexion.
+    // L'événement online peut précéder la reconnexion du service worker.
+    let timer;
+    const retry = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => setFailedUrl(null), 800);
+    };
+    window.addEventListener("online", retry);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("online", retry);
+    };
+  }, [failedUrl, src]);
+  return src && failedUrl !== src ? { src, onError: () => setFailedUrl(src) } : null;
+}
+
 /* ─── Ligne liste ───────────────────────────────────────────────── */
 
 function BookListRow({ livre, onClick, priority = false }) {
-  const [coverFailed, setCoverFailed] = useState(false);
-
-  useEffect(() => setCoverFailed(false), [livre.id, livre.couverture_url]);
+  const cover = useBookCover(livre);
 
   return (
     <div
@@ -181,13 +198,12 @@ function BookListRow({ livre, onClick, priority = false }) {
       className="public-list-row flex items-center gap-3 bg-biblio-card border border-white/10 rounded-xl px-3 py-2.5 cursor-pointer hover:border-biblio-accent/50 hover:bg-white/5 transition-all"
     >
       <div className="w-9 h-12 flex-shrink-0 rounded-lg overflow-hidden bg-white/5 flex items-center justify-center">
-        {livre.couverture_url && !coverFailed ? (
+        {cover ? (
           <img
-            src={coverUrl(livre)}
+            {...cover}
             alt=""
             loading={priority ? "eager" : "lazy"}
             decoding="async"
-            onError={() => setCoverFailed(true)}
             className="h-full w-full object-cover"
           />
         ) : (
@@ -218,9 +234,7 @@ function BookListRow({ livre, onClick, priority = false }) {
 /* ─── Carte livre ───────────────────────────────────────────────── */
 
 function BookCard({ livre, onClick, priority = false }) {
-  const [coverFailed, setCoverFailed] = useState(false);
-
-  useEffect(() => setCoverFailed(false), [livre.id, livre.couverture_url]);
+  const cover = useBookCover(livre);
 
   return (
     <div
@@ -238,13 +252,12 @@ function BookCard({ livre, onClick, priority = false }) {
     >
       {/* Couverture */}
       <div className="public-cover-stage relative flex items-center justify-center overflow-hidden">
-        {livre.couverture_url && !coverFailed ? (
+        {cover ? (
           <img
-            src={coverUrl(livre)}
+            {...cover}
             alt={livre.titre}
             loading={priority ? "eager" : "lazy"}
             decoding="async"
-            onError={() => setCoverFailed(true)}
             className="h-full w-full object-contain p-2 transition-transform duration-300 group-hover:scale-[1.02]"
           />
         ) : (
@@ -280,13 +293,11 @@ function BookCard({ livre, onClick, priority = false }) {
 /* ─── Modal détail livre ────────────────────────────────────────── */
 
 function BookModal({ livre, onClose, onRestoreFocus }) {
-  const [coverFailed, setCoverFailed] = useState(false);
+  const cover = useBookCover(livre);
   const isPresent = useIsPresent();
   const statut = getStatut(livre);
   const c = STATUT_CONFIG[statut] ?? STATUT_CONFIG.disponible;
   const Icon = c.Icon;
-
-  useEffect(() => setCoverFailed(false), [livre.id, livre.couverture_url]);
 
   const tags = livre.tags
     ? Array.isArray(livre.tags)
@@ -327,12 +338,11 @@ function BookModal({ livre, onClose, onRestoreFocus }) {
           {/* Couverture */}
           <div className="flex-shrink-0 mx-auto sm:mx-0">
             <div className="w-36 h-52 sm:w-44 sm:h-64 bg-white/5 rounded-xl overflow-hidden border border-white/10 flex items-center justify-center">
-              {livre.couverture_url && !coverFailed ? (
+              {cover ? (
                 <img
-                  src={coverUrl(livre)}
+                  {...cover}
                   alt={livre.titre}
                   decoding="async"
-                  onError={() => setCoverFailed(true)}
                   className="h-full w-full object-cover"
                 />
               ) : (
@@ -403,15 +413,15 @@ function BookModal({ livre, onClose, onRestoreFocus }) {
                   </div>
                 </div>
               )}
-              <div className="flex items-start gap-2">
-                <BookOpen className="w-4 h-4 text-biblio-accent mt-0.5 flex-shrink-0" />
-                <div>
-                  <p className="text-xs text-biblio-muted">Pages</p>
-                  <p className="text-sm text-biblio-text">
-                    {livre.nb_pages ? `${livre.nb_pages} pages` : "Non renseigné"}
-                  </p>
+              {livre.emplacement && (
+                <div className="flex items-start gap-2">
+                  <BookOpen className="w-4 h-4 text-biblio-accent mt-0.5 flex-shrink-0" />
+                  <div>
+                    <p className="text-xs text-biblio-muted">Étagère</p>
+                    <p className="text-sm text-biblio-text">{livre.emplacement}</p>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             {/* Exemplaires */}
@@ -443,13 +453,13 @@ function BookModal({ livre, onClose, onRestoreFocus }) {
         </div>
 
         {/* Résumé */}
-        {livre.resume && (
+        {(livre.resume || livre.description) && (
           <div className="px-6 pb-5 border-t border-white/5 pt-4">
             <h4 className="text-sm font-semibold text-biblio-text mb-2">
               Résumé
             </h4>
             <p className="text-sm text-biblio-muted leading-relaxed">
-              {livre.resume}
+              {livre.resume || livre.description}
             </p>
           </div>
         )}
@@ -526,18 +536,31 @@ function useLibraryHoursStatus() {
   const [closedMsg, setClosedMsg] = useState("");
   const [now, setNow] = useState(() => new Date());
   const [loading, setLoading] = useState(true);
+  const [stale, setStale] = useState(false);
 
-  /* Tick toutes les minutes */
+  // La bibliothèque suit l'heure de Bruxelles, même si le visiteur est en voyage.
   useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), 60_000);
-    return () => clearInterval(id);
+    let timer;
+    function tick() {
+      clearTimeout(timer);
+      setNow(new Date());
+      timer = setTimeout(tick, 60_000 - (Date.now() % 60_000));
+    }
+    tick();
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, []);
 
   /* Les horaires sont relus dans la vue publique à chaque changement pertinent. */
   useEffect(() => {
     let cancelled = false;
+    let revision = 0;
 
     const fetchAll = async () => {
+      const request = ++revision;
       try {
         const { data, error } = await supabase
           .from("bibli_public_settings")
@@ -545,7 +568,8 @@ function useLibraryHoursStatus() {
           .in("key", HOURS_KEYS);
         if (error) throw error;
 
-        if (!cancelled && data) {
+        if (!cancelled && request === revision && data) {
+          setStale(false);
           const row = Object.fromEntries(data.map((r) => [r.key, r.value]));
           const practical = {
             hours: row.library_hours ?? "{}",
@@ -570,13 +594,15 @@ function useLibraryHoursStatus() {
         }
       } catch {
         const cached = await readPracticalInfo().catch(() => null);
-        if (!cancelled && cached) {
+        if (cancelled || request !== revision) return;
+        setStale(true);
+        if (cached) {
           try { setHoursMap(JSON.parse(cached.hours || "{}")); } catch { setHoursMap({}); }
           setIsClosed(Boolean(cached.isClosed));
           setClosedMsg(cached.closedMsg || "");
         }
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && request === revision) setLoading(false);
       }
     };
 
@@ -592,35 +618,22 @@ function useLibraryHoursStatus() {
     };
   }, []);
 
-  const todayIdx = now.getDay();
-  const todayKey = JOURS_FR[todayIdx];
-  const todayData = hoursMap?.[todayKey];
-
-  const isOpen = useMemo(() => {
-    if (isClosed) return false;
-    if (!todayData?.ouvert) return false;
-    const nowMin = now.getHours() * 60 + now.getMinutes();
-    const open = parseHeure(todayData.debut);
-    const close = parseHeure(todayData.fin);
-    if (open == null || close == null) return false;
-    return nowMin >= open && nowMin < close;
-  }, [todayData, isClosed, now]);
-
-  const prochainEvenement = useMemo(() => {
-    if (isClosed || !todayData?.ouvert) return null;
-    const nowMin = now.getHours() * 60 + now.getMinutes();
-    const open = parseHeure(todayData.debut);
-    const close = parseHeure(todayData.fin);
-    if (open == null || close == null) return null;
-    if (nowMin < open)
-      return { type: "ouvre", heure: formatHeure(todayData.debut) };
-    if (nowMin < close)
-      return { type: "ferme", heure: formatHeure(todayData.fin) };
-    return null;
-  }, [todayData, isClosed, now]);
+  const { day, minutes } = libraryClock(now);
+  const todayIdx = JOURS_FR.indexOf(day);
+  const todayData = hoursMap?.[day];
+  const open = parseHeure(todayData?.debut);
+  const close = parseHeure(todayData?.fin);
+  const active = !isClosed && todayData?.ouvert && open != null && close != null && close > open;
+  const isOpen = Boolean(active && minutes >= open && minutes < close);
+  const prochainEvenement = isOpen
+    ? { type: "ferme", heure: formatHeure(todayData.fin) }
+    : active && minutes < open
+      ? { type: "ouvre", heure: formatHeure(todayData.debut) }
+      : null;
 
   return {
     loading,
+    stale,
     hoursMap,
     isClosed,
     closedMsg,
@@ -630,53 +643,6 @@ function useLibraryHoursStatus() {
   };
 }
 
-function FloatingHoursStatus({ status, onOpenHours }) {
-  const { loading, hoursMap, isClosed, isOpen, prochainEvenement } = status;
-
-  if (loading) return null;
-  if (!hoursMap || Object.keys(hoursMap).length === 0) return null;
-
-  const label = isClosed
-    ? "Bibliothèque fermée"
-    : isOpen
-      ? "Bibliothèque ouverte"
-      : "Bibliothèque fermée";
-  const detail = isClosed
-    ? "Voir les horaires"
-    : prochainEvenement
-      ? prochainEvenement.type === "ferme"
-        ? `Ferme à ${prochainEvenement.heure}`
-        : `Ouvre à ${prochainEvenement.heure}`
-      : "Voir les horaires";
-
-  return (
-    <button
-      type="button"
-      onClick={onOpenHours}
-      className="hidden"
-      aria-label={`${label}. Ouvrir la page des horaires`}
-    >
-      <div className="flex items-center gap-3">
-        <span
-          className={`relative flex h-3 w-3 flex-shrink-0 rounded-full ${
-            isOpen && !isClosed ? "bg-green-400" : "bg-red-400"
-          }`}
-        >
-          {isOpen && !isClosed && (
-            <span className="absolute inset-0 rounded-full bg-green-400 animate-ping" />
-          )}
-        </span>
-        <div className="min-w-0">
-          <p className="text-sm font-bold leading-tight text-biblio-text">
-            {label}
-          </p>
-          <p className="text-xs leading-tight text-biblio-muted">{detail}</p>
-        </div>
-        <Clock className="h-4 w-4 flex-shrink-0 text-biblio-accent" />
-      </div>
-    </button>
-  );
-}
 
 /* ─── Composant Horaires ─────────────────────────────────────────── */
 
@@ -693,8 +659,11 @@ function HorairesSection({ status }) {
   const [collapsed, setCollapsed] = useState(false);
   const reduceMotion = useReducedMotion();
 
-  if (loading) return null;
-  if (!hoursMap || Object.keys(hoursMap).length === 0) return null;
+  if (loading) return <p role="status">Chargement des horaires…</p>;
+  const hasHours = hoursMap && Object.keys(hoursMap).length > 0;
+  if (!hasHours && !isClosed) {
+    return <p role="status">Les horaires sont indisponibles pour le moment.</p>;
+  }
 
   const fermetureExcep = isClosed;
 
@@ -778,7 +747,7 @@ function HorairesSection({ status }) {
             )}
 
             {/* Grille 7 jours */}
-            <div className="grid grid-cols-7 divide-x divide-white/5">
+            {hasHours && <div className="grid grid-cols-7 divide-x divide-white/5">
               {JOURS_ORDRE.map((jourIdx) => {
                 const key = JOURS_FR[jourIdx];
                 const d = hoursMap?.[key];
@@ -794,7 +763,7 @@ function HorairesSection({ status }) {
                   >
                     {/* Nom du jour */}
                     <span
-                      className={`text-[9px] sm:text-[11px] font-bold uppercase tracking-wider ${
+                      className={`text-[11px] font-bold uppercase tracking-wider ${
                         isToday ? "text-biblio-accent" : "text-biblio-muted"
                       }`}
                     >
@@ -813,13 +782,13 @@ function HorairesSection({ status }) {
 
                     {/* Plage horaire ou Fermé */}
                     {ferme ? (
-                      <span className="text-[9px] sm:text-[11px] text-biblio-muted/40 font-medium text-center">
+                      <span className="text-[11px] text-biblio-muted/40 font-medium text-center">
                         Fermé
                       </span>
                     ) : (
                       <div className="flex flex-col items-center gap-0.5">
                         <span
-                          className={`text-[9px] sm:text-xs font-semibold ${
+                          className={`text-[11px] sm:text-xs font-semibold ${
                             isToday ? "text-biblio-text" : "text-biblio-muted"
                           }`}
                         >
@@ -827,7 +796,7 @@ function HorairesSection({ status }) {
                         </span>
                         <span className="w-3 h-px bg-biblio-muted/25" />
                         <span
-                          className={`text-[9px] sm:text-xs font-semibold ${
+                          className={`text-[11px] sm:text-xs font-semibold ${
                             isToday ? "text-biblio-text" : "text-biblio-muted"
                           }`}
                         >
@@ -838,7 +807,7 @@ function HorairesSection({ status }) {
                   </div>
                 );
               })}
-            </div>
+            </div>}
           </m.div>
         )}
         </AnimatePresence>
@@ -893,6 +862,7 @@ function HorairesPage({ status, onBack }) {
         </div>
       </div>
 
+      {status.stale && status.hoursMap && <p role="status" className="mb-4 text-sm text-biblio-muted">Horaires enregistrés sur cet appareil. Ils peuvent avoir changé.</p>}
       <HorairesSection status={status} />
     </PublicScreen>
   );
@@ -936,7 +906,7 @@ function Pagination({ page, totalPages, setPage }) {
   return (
     <div className="flex items-center justify-center gap-1.5 mt-8 mb-2 flex-wrap">
       <button
-        className={page === 1 ? btnDisabled : btnInactive + " " + btnBase}
+        className={btnBase + " " + (page === 1 ? btnDisabled : btnInactive)}
         onClick={() => goTo(page - 1)}
         disabled={page === 1}
         aria-label="Page précédente"
@@ -964,7 +934,7 @@ function Pagination({ page, totalPages, setPage }) {
       )}
       <button
         className={
-          page === totalPages ? btnDisabled : btnInactive + " " + btnBase
+          btnBase + " " + (page === totalPages ? btnDisabled : btnInactive)
         }
         onClick={() => goTo(page + 1)}
         disabled={page === totalPages}
@@ -985,14 +955,29 @@ function App() {
     data: catalogueResult,
     isLoading: loading,
     isError: catalogueError,
+    refetch,
+    isFetching,
   } = useQuery({
     queryKey: ["public-catalogue"],
     queryFn: fetchPublicCatalogue,
+    networkMode: "offlineFirst",
+    retry: count => navigator.onLine && count < 2,
+    refetchInterval: query => query.state.data?.offline || query.state.status === "error" ? 30_000 : false,
   });
+  const [online, setOnline] = useState(() => navigator.onLine);
+  useEffect(() => {
+    const sync = () => setOnline(navigator.onLine);
+    window.addEventListener("online", sync);
+    window.addEventListener("offline", sync);
+    return () => {
+      window.removeEventListener("online", sync);
+      window.removeEventListener("offline", sync);
+    };
+  }, []);
   const livres = catalogueResult?.data || EMPTY_BOOKS;
-  const offlineCatalogue = catalogueResult?.offline === true;
+  const offlineCatalogue = Boolean(catalogueResult && (!online || catalogueResult.offline || catalogueError));
   const [recherche, setRecherche] = useState("");
-  const [suggestions, setSuggestions] = useState([]);
+  const [suggestionIndex, setSuggestionIndex] = useState(-1);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [filtres, setFiltres] = useState({
     disponibilite: "all",
@@ -1005,11 +990,9 @@ function App() {
   const [selectedId, setSelectedId] = useState(null);
   const livreSelectionne = selectedId && livres.find(livre => livre.id === selectedId);
   const [showScrollTop, setShowScrollTop] = useState(false);
-  const [vue, setVue] = useState(() => localStorage.getItem("vue") || "grille");
-  const [theme, setTheme] = useState(
-    () => localStorage.getItem("theme") || "light",
-  );
-  const [page, setPage] = useState(1);
+  const [vue, setVue] = useState(() => readPreference("vue", "grille", "liste"));
+  const [theme, setTheme] = useState(() => readPreference("theme", "light", "dark"));
+  const [requestedPage, setPage] = useState(1);
   const [installPrompt, setInstallPrompt] = useState(null);
   const searchRef = useRef(null);
   const bookTrigger = useRef(null);
@@ -1042,12 +1025,12 @@ function App() {
     } else {
       document.documentElement.classList.remove("theme-light");
     }
-    localStorage.setItem("theme", theme);
+    savePreference("theme", theme);
   }, [theme]);
 
   /* ── Vue ── */
   useEffect(() => {
-    localStorage.setItem("vue", vue);
+    savePreference("vue", vue);
   }, [vue]);
 
   /* ── PWA install prompt ── */
@@ -1057,8 +1040,12 @@ function App() {
       setInstallPrompt(e);
     };
     window.addEventListener("beforeinstallprompt", handler);
-    window.addEventListener("appinstalled", () => setInstallPrompt(null));
-    return () => window.removeEventListener("beforeinstallprompt", handler);
+    const installed = () => setInstallPrompt(null);
+    window.addEventListener("appinstalled", installed);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", handler);
+      window.removeEventListener("appinstalled", installed);
+    };
   }, []);
 
   /* ── Reset pagination quand les filtres changent ── */
@@ -1077,6 +1064,8 @@ function App() {
   /* ── Navigation simple catalogue / horaires ── */
   useEffect(() => {
     const onHashChange = () => {
+      setSelectedId(null);
+      setShowSuggestions(false);
       setPageView(window.location.hash === "#horaires" ? "horaires" : "catalogue");
     };
     window.addEventListener("hashchange", onHashChange);
@@ -1089,31 +1078,6 @@ function App() {
     refresh: () => queryClient.invalidateQueries({ queryKey: ["public-catalogue"] }),
   }), [queryClient]);
 
-  /* ── Suggestions de recherche ── */
-  useEffect(() => {
-    if (recherche.trim().length < 2) {
-      setSuggestions([]);
-      setShowSuggestions(false);
-      return;
-    }
-    const q = recherche.toLowerCase();
-    const matches = livres
-      .filter((l) => {
-        const tagsStr = Array.isArray(l.tags)
-          ? l.tags.join(" ")
-          : (l.tags ?? "");
-        return (
-          l.titre?.toLowerCase().includes(q) ||
-          l.auteur?.toLowerCase().includes(q) ||
-          l.isbn?.toLowerCase().includes(q) ||
-          tagsStr.toLowerCase().includes(q)
-        );
-      })
-      .slice(0, 6)
-      .map((l) => ({ id: l.id, titre: l.titre, auteur: l.auteur }));
-    setSuggestions(matches);
-    setShowSuggestions(matches.length > 0);
-  }, [recherche, livres]);
 
   /* ── Valeurs uniques pour les selects de filtres ── */
   const categories = useMemo(
@@ -1133,53 +1097,37 @@ function App() {
   );
 
   /* ── Filtrage + tri ── */
-  const livresFiltres = useMemo(() => {
-    const q = recherche.toLowerCase().trim();
+  const index = useMemo(() => indexCatalogue(livres), [livres]);
+  const livresFiltres = useMemo(
+    () => searchCatalogue(index, recherche, filtres, tri),
+    [index, recherche, filtres, tri],
+  );
+  const suggestions = recherche.trim().length >= 2 ? livresFiltres.slice(0, 6) : EMPTY_BOOKS;
+  const expanded = showSuggestions && suggestions.length > 0;
+  const activeOption = expanded && suggestions[suggestionIndex];
 
-    let result = livres.filter((l) => {
-      const tagsStr = Array.isArray(l.tags) ? l.tags.join(" ") : (l.tags ?? "");
-      const matchRecherche =
-        !q ||
-        l.titre?.toLowerCase().includes(q) ||
-        l.auteur?.toLowerCase().includes(q) ||
-        l.isbn?.toLowerCase().includes(q) ||
-        tagsStr.toLowerCase().includes(q);
+  function chooseSuggestion(book) {
+    setRecherche(book.titre);
+    setShowSuggestions(false);
+    setSuggestionIndex(-1);
+  }
 
-      const statut = getStatut(l);
-      const matchDispo =
-        filtres.disponibilite === "all" || statut === filtres.disponibilite;
-      const matchCat = !filtres.categorie || l.categorie === filtres.categorie;
-      const matchLang = !filtres.langue || l.langue === filtres.langue;
-      const matchAnnee =
-        !filtres.annee || String(l.annee) === String(filtres.annee);
-
-      return (
-        matchRecherche && matchDispo && matchCat && matchLang && matchAnnee
-      );
-    });
-
-    switch (tri) {
-      case "titre":
-        result = [...result].sort((a, b) =>
-          (a.titre ?? "").localeCompare(b.titre ?? ""),
-        );
-        break;
-      case "auteur":
-        result = [...result].sort((a, b) =>
-          (a.auteur ?? "").localeCompare(b.auteur ?? ""),
-        );
-        break;
-      case "annee":
-        result = [...result].sort((a, b) => (b.annee ?? 0) - (a.annee ?? 0));
-        break;
-      case "popularite":
-        result = [...result].sort(
-          (a, b) => (b.emprunts_total ?? 0) - (a.emprunts_total ?? 0),
-        );
-        break;
+  function onSearchKeyDown(event) {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Escape" || event.key === "Enter") {
+      if (event.key === "Enter" && activeOption) chooseSuggestion(activeOption);
+      setShowSuggestions(false);
+      setSuggestionIndex(-1);
+    } else if (suggestions.length && ["ArrowUp", "ArrowDown"].includes(event.key)) {
+      event.preventDefault();
+      const direction = event.key === "ArrowUp" ? -1 : 1;
+      const start = activeOption ? suggestionIndex : direction === 1 ? -1 : 0;
+      const next = (start + direction + suggestions.length) % suggestions.length;
+      setShowSuggestions(true);
+      setSuggestionIndex(next);
+      requestAnimationFrame(() => document.getElementById(`suggestion-${next}`)?.scrollIntoView({ block: "nearest" }));
     }
-    return result;
-  }, [livres, recherche, filtres, tri]);
+  }
 
   const hasActiveFilters =
     filtres.disponibilite !== "all" ||
@@ -1187,11 +1135,15 @@ function App() {
     filtres.langue ||
     filtres.annee;
 
-  const livresDisponibles = livresFiltres.filter(
-    (l) => getStatut(l) === "disponible",
-  ).length;
+  const livresDisponibles = useMemo(() => livresFiltres.reduce(
+    (total, livre) => total + Number(getStatut(livre) === "disponible"), 0,
+  ), [livresFiltres]);
 
   const totalPages = Math.ceil(livresFiltres.length / PAGE_SIZE) || 1;
+  const page = Math.min(requestedPage, totalPages);
+  useEffect(() => {
+    if (requestedPage > totalPages) setPage(totalPages);
+  }, [requestedPage, totalPages]);
   const livresAffiches = useMemo(
     () => livresFiltres.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
     [livresFiltres, page],
@@ -1200,9 +1152,12 @@ function App() {
 
   const handleInstall = useCallback(async () => {
     if (!installPrompt) return;
-    installPrompt.prompt();
-    const { outcome } = await installPrompt.userChoice;
-    if (outcome === "accepted") setInstallPrompt(null);
+    setInstallPrompt(null);
+    try {
+      await installPrompt.prompt();
+    } catch (error) {
+      console.warn("Installation indisponible", error);
+    }
   }, [installPrompt]);
 
   const resetFilters = () =>
@@ -1211,14 +1166,9 @@ function App() {
   /* ── Render ── */
   return (
     <div className="public-shell min-h-dvh overflow-x-hidden flex flex-col">
-      {offlineCatalogue && (
+      {offlineCatalogue && pageView === "catalogue" && (
         <div className="bg-amber-500/15 border-b border-amber-400/30 px-4 py-2 text-center text-xs font-medium text-amber-200" role="status">
           Mode hors connexion : catalogue enregistré sur cet appareil. Les données peuvent être anciennes.
-        </div>
-      )}
-      {catalogueError && !livres.length && (
-        <div className="bg-red-500/15 border-b border-red-400/30 px-4 py-2 text-center text-xs font-medium text-red-200" role="alert">
-          Le catalogue est temporairement indisponible. Vérifiez votre connexion puis réessayez.
         </div>
       )}
       {/* ── Header ── */}
@@ -1328,30 +1278,47 @@ function App() {
                 <h1>À chaque envie,<br /><em>un nouveau livre.</em></h1>
                 <p>Le catalogue de Bibl’ESI, à portée de main.<br />Explorez les ouvrages et retrouvez votre prochaine lecture.</p>
               </div>
-              <div className="public-hero-index"><span className="library-live-dot" aria-hidden="true" /><span>Disponibilités mises à jour en direct</span></div>
+              {!offlineCatalogue && !catalogueError && catalogueResult && (
+                <div className="public-hero-index"><span className="library-live-dot" aria-hidden="true" /><span>Disponibilités mises à jour en direct</span></div>
+              )}
             </section>
                 <div className="public-controls mt-3 flex w-full flex-col gap-2 sm:flex-row sm:items-center">
                   {/* Recherche avec autocomplete */}
-                  <div className="relative min-w-0 flex-1" ref={searchRef}>
+                  <div className="relative min-w-0 flex-1">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-biblio-muted pointer-events-none" />
                     <input
                       type="text"
+                      role="combobox"
+                      aria-expanded={expanded}
+                      aria-autocomplete="list"
+                      aria-controls={expanded ? "book-suggestions" : undefined}
+                      aria-activedescendant={activeOption ? `suggestion-${suggestionIndex}` : undefined}
+                      name="recherche"
+                      autoComplete="off"
+                      ref={searchRef}
                       value={recherche}
-                      onChange={(e) => setRecherche(e.target.value)}
-                      onFocus={() =>
-                        suggestions.length > 0 && setShowSuggestions(true)
-                      }
-                      onBlur={() =>
-                        setTimeout(() => setShowSuggestions(false), 150)
-                      }
+                      onKeyDown={onSearchKeyDown}
+                      onChange={(e) => {
+                        setRecherche(e.target.value);
+                        setShowSuggestions(true);
+                        setSuggestionIndex(-1);
+                      }}
+                      onFocus={() => setShowSuggestions(true)}
+                      onBlur={() => {
+                        setShowSuggestions(false);
+                        setSuggestionIndex(-1);
+                      }}
                       placeholder="Titre, auteur, ISBN…"
                       aria-label="Rechercher un livre"
                       className="w-full bg-white/5 border border-white/10 rounded-lg pl-9 pr-9 py-2.5 text-biblio-text placeholder-biblio-muted focus:outline-none focus:ring-2 focus:ring-biblio-accent text-sm"
                     />
                     {recherche && (
                       <button
-                        onClick={() => setRecherche("")}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-biblio-muted hover:text-biblio-text transition-colors"
+                        onClick={() => {
+                          setRecherche("");
+                          searchRef.current?.focus();
+                        }}
+                        className="absolute right-1 top-1/2 -translate-y-1/2 grid place-items-center w-10 h-10 text-biblio-muted hover:text-biblio-text transition-colors"
                         aria-label="Effacer"
                       >
                         <X className="w-4 h-4" />
@@ -1359,19 +1326,23 @@ function App() {
                     )}
                     {/* Dropdown suggestions */}
                     <AnimatePresence>
-                    {showSuggestions && (
+                    {expanded && (
                       <m.div
+                        id="book-suggestions"
+                        role="listbox"
+                        aria-label="Suggestions de livres"
                         {...popoverMotion}
-                        className="absolute top-full left-0 right-0 mt-1 bg-biblio-card border border-white/10 rounded-xl shadow-2xl z-50 overflow-hidden"
+                        className="absolute top-full left-0 right-0 mt-1 bg-biblio-card border border-white/10 rounded-xl shadow-2xl z-50 overflow-y-auto max-h-[45dvh]"
                       >
-                        {suggestions.map((s) => (
-                          <button
+                        {suggestions.map((s, index) => (
+                          <div
                             key={s.id}
-                            onMouseDown={() => {
-                              setRecherche(s.titre);
-                              setShowSuggestions(false);
-                            }}
-                            className="w-full text-left px-4 py-2.5 hover:bg-white/5 transition-colors border-b border-white/5 last:border-0"
+                            id={`suggestion-${index}`}
+                            role="option"
+                            aria-selected={index === suggestionIndex}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => chooseSuggestion(s)}
+                            className="w-full text-left px-4 py-2.5 cursor-pointer transition-colors border-b border-white/5 last:border-0"
                           >
                             <p className="text-sm text-biblio-text leading-tight">
                               {s.titre}
@@ -1381,7 +1352,7 @@ function App() {
                                 {s.auteur}
                               </p>
                             )}
-                          </button>
+                          </div>
                         ))}
                       </m.div>
                     )}
@@ -1417,8 +1388,8 @@ function App() {
                     >
                       <option value="titre">A → Z</option>
                       <option value="auteur">Auteur</option>
-                      <option value="annee">Nouveautés</option>
-                      <option value="popularite">Popularité</option>
+                      <option value="annee">Parution</option>
+                      <option value="ajout">Ajouts récents</option>
                     </select>
                     <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 text-biblio-muted pointer-events-none" />
                   </div>
@@ -1523,10 +1494,11 @@ function App() {
                 {/* Année */}
                 {annees.length > 0 && (
                   <div className="flex flex-col gap-1.5">
-                    <label className="text-xs text-biblio-muted font-semibold uppercase tracking-wider">
+                    <label htmlFor="filter-year" className="text-xs text-biblio-muted font-semibold uppercase tracking-wider">
                       Année
                     </label>
                     <select
+                      id="filter-year"
                       value={filtres.annee}
                       onChange={(e) =>
                         setFiltres((f) => ({ ...f, annee: e.target.value }))
@@ -1600,7 +1572,7 @@ function App() {
           <h2 className="collection-title">{recherche || hasActiveFilters ? "Votre recherche" : "La collection"}</h2>
           <div className="flex items-center gap-2 text-biblio-muted text-sm min-w-0">
             <BookOpen className="w-4 h-4 flex-shrink-0" />
-            <span className="truncate">
+            <span className="truncate" aria-live="polite" aria-atomic="true">
               <span className="text-biblio-text font-medium">
                 {livresFiltres.length}
               </span>{" "}
@@ -1638,6 +1610,7 @@ function App() {
                   : "text-biblio-muted hover:text-biblio-text"
               }`}
               aria-label="Vue grille"
+              aria-pressed={vue === "grille"}
             >
               <LayoutGrid className="w-4 h-4" />
             </button>
@@ -1649,6 +1622,7 @@ function App() {
                   : "text-biblio-muted hover:text-biblio-text"
               }`}
               aria-label="Vue liste"
+              aria-pressed={vue === "liste"}
             >
               <List className="w-4 h-4" />
             </button>
@@ -1671,6 +1645,13 @@ function App() {
               ))}
             </div>
           )
+        ) : catalogueError && !catalogueResult ? (
+          <div className="min-h-[42vh] text-center py-20" role="alert">
+            <p>Le catalogue est temporairement indisponible. Vérifiez votre connexion.</p>
+            <button type="button" className="mt-4 rounded-lg px-4 py-3 bg-biblio-accent text-white" disabled={isFetching} onClick={() => refetch()}>
+              Réessayer
+            </button>
+          </div>
         ) : livresFiltres.length === 0 ? (
           <div className="min-h-[42vh] text-center py-20 flex flex-col items-center justify-center gap-4">
             <BookOpen className="w-14 h-14 text-biblio-muted/20" />
@@ -1737,9 +1718,6 @@ function App() {
         </div>
       </footer>
 
-      {pageView === "catalogue" && (
-        <FloatingHoursStatus status={hoursStatus} onOpenHours={goToHours} />
-      )}
 
       {/* Scroll to top */}
       <AnimatePresence initial={false}>
@@ -1786,7 +1764,8 @@ if (import.meta.env.DEV) {
     annee: PropTypes.number,
     isbn: PropTypes.string,
     langue: PropTypes.string,
-    nb_pages: PropTypes.number,
+    emplacement: PropTypes.string,
+    description: PropTypes.string,
     tags: PropTypes.oneOfType([PropTypes.arrayOf(PropTypes.string), PropTypes.string]),
     resume: PropTypes.string,
     statut: PropTypes.string,
@@ -1802,6 +1781,7 @@ if (import.meta.env.DEV) {
   });
   const hoursStatus = PropTypes.shape({
     loading: PropTypes.bool.isRequired,
+    stale: PropTypes.bool.isRequired,
     isClosed: PropTypes.bool.isRequired,
     isOpen: PropTypes.bool.isRequired,
     closedMsg: PropTypes.string,
@@ -1817,7 +1797,6 @@ if (import.meta.env.DEV) {
   BookListRow.propTypes = bookCard;
   BookCard.propTypes = bookCard;
   BookModal.propTypes = { livre: book, onClose: PropTypes.func.isRequired, onRestoreFocus: PropTypes.func };
-  FloatingHoursStatus.propTypes = { status: hoursStatus, onOpenHours: PropTypes.func.isRequired };
   HorairesSection.propTypes = { status: hoursStatus };
   HorairesPage.propTypes = { status: hoursStatus, onBack: PropTypes.func.isRequired };
   PublicScreen.propTypes = { name: PropTypes.string.isRequired, className: PropTypes.string, children: PropTypes.node };

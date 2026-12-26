@@ -1,9 +1,4 @@
 /* Bibl'ESI: an editorial catalogue, not a marketing dashboard. */
-@import "@radix-ui/colors/sage.css";
-@import "@radix-ui/colors/sage-dark.css";
-@import "@fontsource/ibm-plex-sans/latin-400.css";
-@import "@fontsource/ibm-plex-sans/latin-500.css";
-@import "@fontsource/ibm-plex-sans/latin-600.css";
 @import "@fontsource/source-serif-4/latin-400.css";
 @import "@fontsource-variable/fraunces";
 @import "@fontsource-variable/fraunces/wght-italic.css";
@@ -21,7 +16,7 @@ html:not(.theme-light) {
   --color-biblio-success: #99caa8; --color-biblio-danger: #f4aaa0; --color-biblio-warning: #e5c080;
   --library-line: #41393b; --library-soft: #302a2b; --library-cover: #302a2b; color-scheme: dark;
 }
-body { font-family: "IBM Plex Sans", sans-serif; -webkit-font-smoothing: antialiased; }
+body { -webkit-font-smoothing: antialiased; }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; } button:disabled { cursor: not-allowed; }
 :focus-visible { outline: 2px solid var(--color-biblio-accent); outline-offset: 4px; }
@@ -153,6 +148,13 @@ html { scrollbar-gutter: stable both-edges; }
 .collection-title { font-size: 30px; }
 .public-catalogue-heading { align-items: center; padding-top: 8px; }
 .public-catalogue-heading > div:first-child { min-width: 0; }
+.library-dialog, #book-suggestions { overflow-wrap: anywhere; }
+#book-suggestions [role="option"]:hover,
+#book-suggestions [aria-selected="true"] { background: var(--library-soft); }
+#book-suggestions [aria-selected="true"] { box-shadow: inset 3px 0 var(--color-biblio-accent); }
+html.theme-light .public-controls input[type="text"]::placeholder { color: var(--color-biblio-muted); }
+.public-controls input[type="text"]:focus-visible, .public-header .biblio-select:focus-visible { outline: 2px solid var(--color-biblio-accent); outline-offset: 2px; }
+html:not(.theme-light) .pwa-update-action { color: var(--color-biblio-bg); }
 .public-catalogue-heading > div:first-child > div { flex-wrap: wrap; font-size: 12px; }
 .public-catalogue-heading button[aria-label^="Vue"] { min-width: 40px; min-height: 40px; display: grid; place-items: center; }
 .public-book-grid { gap: 34px 24px; }
@@ -201,7 +203,7 @@ html:not(.theme-light) .bg-biblio-accent.text-white { color: #25171b; }
   .public-controls select, .public-controls > button { width: 100%; min-height: 46px; }
   .public-controls > div > select { min-height: 46px; }
   .public-explore .public-category-chip:nth-child(n+4) { display: none; }
-  .public-controls input[type="text"], html.theme-light .public-controls input[type="text"] { min-height: 54px; }
+  .public-controls input[type="text"], html.theme-light .public-controls input[type="text"] { min-height: 54px; font-size: 16px; }
   .public-header > div { padding-bottom: 20px; }
   .public-cover-stage { padding: 16px; border-radius: 10px; }
   .public-book-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 28px 16px; }

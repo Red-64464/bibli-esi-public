@@ -7,7 +7,10 @@ import { ExpirationPlugin } from "workbox-expiration";
 
 precacheAndRoute(self.__WB_MANIFEST);
 cleanupOutdatedCaches();
-self.skipWaiting();
+// Le bouton « Mettre à jour » déclenche l'activation après accord du visiteur.
+self.addEventListener("message", event => {
+  if (event.data?.type === "SKIP_WAITING") event.waitUntil(self.skipWaiting());
+});
 clientsClaim();
 self.addEventListener("activate", event => {
   event.waitUntil(caches.delete("bibli-esi-v3"));

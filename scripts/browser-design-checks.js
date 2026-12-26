@@ -21,20 +21,23 @@ async (page) => {
         if (await probe.getByText(retiredText, { exact: true }).count()) throw new Error(`Retired feature still visible: ${retiredText}`);
       }
       await probe.evaluate(() => document.fonts.ready);
+      const light = "rgb(36, 32, 32)";
+      const dark = "rgb(245, 238, 231)";
       for (const theme of ["light", "dark"]) {
-        await probe.waitForFunction(theme => getComputedStyle(document.body).color === (theme === "light" ? "rgb(32, 44, 40)" : "rgb(238, 238, 229)"), theme);
+        const color = theme === "light" ? light : dark;
+        await probe.waitForFunction(color => getComputedStyle(document.body).color === color, color);
         // Avoid measuring transient text colours halfway through a theme change.
-        await probe.waitForFunction(theme => getComputedStyle(document.querySelector(".public-category-chip")).color === (theme === "light" ? "rgb(32, 44, 40)" : "rgb(238, 238, 229)"), theme);
+        await probe.waitForFunction(color => getComputedStyle(document.querySelector(".public-category-chip")).color === color, color);
         const violations = await audit(["wcag2a", "wcag2aa", "wcag21aa"]);
         results.push({ viewport, theme, overflow: await probe.evaluate(() => document.documentElement.scrollWidth > innerWidth), accessibility: violations.map(v => ({ id: v.id, impact: v.impact, nodes: v.nodes.map(n => ({ target: n.target, summary: n.failureSummary })) })) });
         await probe.screenshot({ path: `output/playwright/public-design-${viewport.width}-${theme}.png`, fullPage: false });
         if (theme === "light") await probe.getByRole("button", { name: "Basculer le thème", exact: true }).click();
       }
       await probe.getByRole("button", { name: "Basculer le thème", exact: true }).click();
-      await probe.waitForFunction(() => getComputedStyle(document.body).color === "rgb(32, 44, 40)");
-      await probe.waitForFunction(() => getComputedStyle(document.querySelector('.public-nav button[aria-current="page"]')).color === "rgb(32, 44, 40)");
-      await probe.waitForFunction(() => getComputedStyle(document.querySelector('.public-category-chip')).color === "rgb(32, 44, 40)");
-      await probe.getByRole("textbox", { name: "Rechercher un livre", exact: true }).fill("Access database");
+      await probe.waitForFunction(color => getComputedStyle(document.body).color === color, light);
+      await probe.waitForFunction(color => getComputedStyle(document.querySelector('.public-nav button[aria-current="page"]')).color === color, light);
+      await probe.waitForFunction(color => getComputedStyle(document.querySelector('.public-category-chip')).color === color, light);
+      await probe.getByRole("combobox", { name: "Rechercher un livre", exact: true }).fill("Access database");
       await card.click();
       await probe.getByRole("dialog").waitFor();
       const dialogAxe = await audit(["wcag2a", "wcag2aa"]);
@@ -42,7 +45,7 @@ async (page) => {
       await probe.screenshot({ path: `output/playwright/public-dialog-${viewport.width}.png` });
       await probe.keyboard.press("Escape");
       await probe.getByRole("dialog").waitFor({ state: "hidden" });
-      await probe.getByRole("textbox", { name: "Rechercher un livre", exact: true }).fill("");
+      await probe.getByRole("combobox", { name: "Rechercher un livre", exact: true }).fill("");
       await probe.getByRole("button", { name: "Vue liste", exact: true }).click();
       await card.waitFor();
       await probe.getByRole("button", { name: "Vue grille", exact: true }).click();
