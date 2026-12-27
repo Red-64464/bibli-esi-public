@@ -1,58 +1,70 @@
-import { supabase } from "./supabase";
-
-/** Un seul rafraîchissement à la fois, même pendant une série de modifications. */
-export function watchPublicTable({ topic, table, accepts, broadcast, refresh }) {
-  let active = true;
-  let connected = false;
-  let fetching = false;
-  let pending = false;
-  let timer;
-  let channel;
-
-  const schedule = () => {
-    if (!active) return;
-    pending = true;
-    if (timer || fetching) return;
+/** Une seule connexion visible, un seul rechargement pour une rafale de changements. */
+export function watchCatalogue({ currentVersion, refresh, setLive }) {
+  let stream, timer, expected, retries = 0, fetching = false, disposed = false, queued = false;
+  const visible = () => !disposed && document.visibilityState === "visible" && navigator.onLine;
+  const schedule = (delay = 100, eventOnly = false) => {
+    if (!visible()) return;
+    if (fetching) { queued = true; return; }
+    if (timer) return;
     timer = setTimeout(async () => {
       timer = undefined;
-      pending = false;
+      if (!visible() || (eventOnly && expected === currentVersion())) return;
       fetching = true;
-      try {
-        await refresh();
-      } finally {
+      try { await refresh(); } catch { setLive(false); } finally {
         fetching = false;
-        if (pending) schedule();
+        // Une requête déjà lancée peut rendre la version précédente.
+        if (queued) { queued = false; schedule(); }
+        else if (expected && expected !== currentVersion() && retries < 3) schedule(500 * 2 ** retries++, true);
       }
-    }, 60);
+    }, delay);
   };
-  // StrictMode monte puis démonte une première fois l'application en développement.
-  const start = setTimeout(() => {
-    channel = supabase.channel(topic)
-      .on("postgres_changes", { event: "*", schema: "public", table }, change => {
-        if (!accepts || accepts(change)) schedule();
-      });
-    if (broadcast) channel.on("broadcast", { event: broadcast }, schedule);
-    channel.subscribe(status => {
-      connected = status === "SUBSCRIBED";
-      if (connected) schedule();
-    });
-  }, 0);
-
-  const catchUp = () => {
-    if (document.visibilityState === "visible" && navigator.onLine) schedule();
+  const disconnect = () => {
+    stream?.close();
+    stream = undefined;
+    expected = undefined;
+    setLive(false);
   };
+  const connect = event => {
+    if (!visible()) { disconnect(); return; }
+    if (stream) return;
+    if (!window.EventSource) {
+      // La première lecture est déjà lancée par React Query.
+      if (event) schedule();
+      return;
+    }
+    stream = new EventSource("/api/v1/events");
+    stream.onmessage = event => {
+      if (event.target !== stream) return;
+      setLive(true);
+      expected = event.data;
+      retries = 0;
+      if (expected !== currentVersion()) schedule(100, true);
+    };
+    stream.onerror = () => {
+      if (stream?.readyState === EventSource.CLOSED) disconnect();
+      else setLive(false);
+    };
+  };
+  const start = setTimeout(connect, 0);
   const fallback = setInterval(() => {
-    if (!connected) catchUp();
+    if (!visible()) return;
+    if (stream?.readyState !== window.EventSource?.OPEN || !stream || (expected && currentVersion() !== expected)) {
+      schedule();
+      if (!stream) connect();
+    }
   }, 30_000);
-  document.addEventListener("visibilitychange", catchUp);
-  window.addEventListener("online", catchUp);
+  document.addEventListener("visibilitychange", connect);
+  window.addEventListener("online", connect);
+  window.addEventListener("offline", disconnect);
   return () => {
-    active = false;
+    disposed = true;
     clearTimeout(start);
     clearTimeout(timer);
     clearInterval(fallback);
-    document.removeEventListener("visibilitychange", catchUp);
-    window.removeEventListener("online", catchUp);
-    if (channel) supabase.removeChannel(channel);
+    document.removeEventListener("visibilitychange", connect);
+    window.removeEventListener("online", connect);
+    window.removeEventListener("offline", disconnect);
+    stream?.close();
+    stream = undefined;
   };
 }

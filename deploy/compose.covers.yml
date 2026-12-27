@@ -1,5 +1,7 @@
 # Add this file to the existing Bibl'ESI Compose deployment (-f ... -f this-file).
 services:
+  api-proxy:
+    networks: [covers]
   public:
     networks: [coolify, covers]
     depends_on:

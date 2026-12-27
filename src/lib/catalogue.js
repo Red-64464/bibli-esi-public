@@ -24,6 +24,19 @@ function equivalentIsbn(code) {
   return base + (10 - sum % 10) % 10;
 }
 
+// Calculer les homonymes une fois à la réception des livres.
+export function ambiguousEditions(books) {
+  const first = new Map(), duplicates = new Set();
+  for (const book of books) {
+    const key = normalize(book.titre);
+    if (first.has(key)) {
+      duplicates.add(first.get(key));
+      duplicates.add(book.id);
+    } else first.set(key, book.id);
+  }
+  return duplicates;
+}
+
 // Les chaînes normalisées sont partagées entre toutes les frappes et les suggestions.
 export function indexCatalogue(books) {
   return books.map(book => {

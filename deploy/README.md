@@ -1,38 +1,35 @@
-# Optimized public covers
+# Exploitation du catalogue public
 
-Deploy the existing stack with the cover override. Paths are relative to the
-original Compose file; `BIBLIESI_PUBLIC_CONTEXT` must point to this repository.
+## Préparer les deux dépôts
 
-On the production VPS, the admin `deploy/docker-compose.override.yml` is a
-symlink to `../../bibli-esi-public-runtime/deploy/compose.covers.yml`. Ordinary
-Compose commands without explicit `-f` options therefore keep the cover service
-and private network. When using explicit `-f`, include both files as below.
+Le fichier principal Docker Compose est dans `deploy/` du dépôt administrateur. Sa surcharge est le fichier `compose.covers.yml` de ce dépôt. Sur le VPS, le lien `docker-compose.override.yml` de l’admin doit toujours cibler cette surcharge. La variable serveur `BIBLIESI_PUBLIC_CONTEXT` désigne la racine du dépôt public.
+
+Vérifier sur une copie les migrations du dépôt administrateur, en particulier `20261227170000_public_catalogue_version.sql`, le relais privé de lecture sur le port 8180 et les règles de lecture des vues. Sauvegarder la base, les fichiers et les versions actives avant publication. Contrôler la configuration sans afficher ses variables.
 
 ```sh
-docker compose -p bibliesi --env-file .env \
-  -f docker-compose.yml \
-  -f ../../bibli-esi-public-runtime/deploy/compose.covers.yml \
-  up -d --build public cover-service
+docker compose -p bibliesi config --quiet
+docker compose -p bibliesi config --services
 ```
 
-The private Sharp service downloads only recognized provider images, follows
-HTTPS redirects only on their known hosts, caps downloads at 8 MiB / 25 MP,
-and runs at most four jobs. It creates 480 x 720 maximum, quality-82 WebP
-covers with orientation correction and no original metadata. The persistent
-`cover-cache` volume is pruned to 128 MiB. Missing images are retried after six
-hours; BnF URLs have an Open Library ISBN fallback. Good copies remain usable
-during provider outages. No authentication keys are used by the image service.
+Les services publics sont `public` et `cover-service`. Ils nécessitent `api-proxy` sur le réseau `covers`. Utiliser la configuration complète pour la construction et le déploiement. Le proxy est aussi utilisé par d’autres applications. Vérifier leurs routes sans toucher à leur stockage. Aucun port interne de lecture ne doit être publié sur l’hôte.
 
-Cover identifiers/filenames must change when replacing an original image.
-The `/covers/v1` prefix versions the transformation for future format changes.
+## Données et fraîcheur
 
-Workbox caches 300 successful same-origin images for up to 30 days on the
-device, cleans old entries and handles storage quota errors. Realtime/API
-responses are never handled by the image cache.
+Le service prend un instantané des livres et de trois paramètres publics. Les requêtes simultanées partagent une lecture. Les pages sont ordonnées par identifiant, par lots de 500 au plus. Une modification de version pendant la lecture provoque une nouvelle tentative. Les limites actuelles sont 10 000 titres et 12 Mio de réponses cumulées. Revoir la pagination avant d’atteindre ces seuils.
 
-Warm/benchmark the catalogue (use a public anon key, never a service-role key):
+Une révision est vérifiée toutes les deux secondes pendant la consultation, avec renouvellement complet au bout d’une minute. Le service admet jusqu’à 750 flux d’événements. Vérifier les réponses conditionnelles HTTP 304, la reprise après une coupure et la mise à jour des exemplaires par un prêt fictif en environnement privé.
+
+## Couvertures
+
+Le service autorise seulement les images présentes dans l’instantané, via des chemins reconnus. Une transformation est limitée à 8 Mio et 25 mégapixels en entrée, puis 480 × 720 au maximum en WebP. Les traitements concurrents sont limités à quatre et la file à 32 images distinctes. Le volume persistant est élagué à 128 Mio. Un lien introuvable est revérifié au plus tard après dix minutes lors de la prochaine demande. Une panne temporaire suit un délai de reprise distinct.
+
+Un remplacement d’image doit avoir un nouveau chemin. Le navigateur conserve jusqu’à 300 images pendant 30 jours. Les lectures du catalogue et les flux de mise à jour sont exclus du cache des images.
+
+Les commandes ci-dessous contactent le site public. La première contrôle huit images au plus. La seconde parcourt les chemins distincts avec trois lectures simultanées maximum. Le résultat distingue les fiches sans image et les miniatures qui échouent.
 
 ```sh
-SUPABASE_ANON_KEY=... node scripts/benchmark-covers.mjs
-SUPABASE_ANON_KEY=... node scripts/benchmark-covers.mjs --baseline
+node scripts/benchmark-covers.mjs --sample
+node scripts/benchmark-covers.mjs
 ```
+
+Les tests de charge et de limitation du débit nécessitent une instance isolée et des données fictives.

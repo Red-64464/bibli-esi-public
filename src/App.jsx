@@ -1,9 +1,9 @@
 import PropTypes from "prop-types";
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { supabase } from "./lib/supabase";
-import { watchPublicTable } from "./lib/realtime";
+import { readSnapshot } from "./lib/publicFetch";
+import { watchCatalogue } from "./lib/realtime";
 import { coverUrl } from "./lib/covers";
-import { bookStatus as getStatut, indexCatalogue, libraryClock, readPreference, savePreference, searchCatalogue, shelfLabel } from "./lib/catalogue";
+import { ambiguousEditions, bookStatus as getStatut, indexCatalogue, libraryClock, readPreference, savePreference, searchCatalogue, shelfLabel } from "./lib/catalogue";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, useIsPresent, useReducedMotion } from "motion/react";
@@ -18,6 +18,7 @@ import {
 import {
   Search,
   BookOpen,
+  Building2,
   X,
   SlidersHorizontal,
   ChevronDown,
@@ -38,36 +39,28 @@ import {
 } from "lucide-react";
 
 const PAGE_SIZE = 24;
-const PUBLIC_BOOK_COLUMNS =
-  "id,titre,sous_titre,auteur,isbn,editeur,annee,langue,categorie,tags,resume,description,emplacement,exemplaires_total,exemplaires_disponibles,statut,disponible,couverture_url,date_ajout";
-const HOURS_KEYS = ["library_hours", "library_is_closed", "library_closed_message"];
 const EMPTY_BOOKS = [];
 
 async function fetchPublicCatalogue({ signal }) {
-  const pageSize = 500;
-  const books = [];
   try {
-    let total = null;
-    let afterId;
-    do {
-      let query = supabase.from("bibli_public_livres")
-        .select(PUBLIC_BOOK_COLUMNS, afterId ? {} : { count: "exact" })
-        .order("id").limit(pageSize).abortSignal(signal);
-      if (afterId) query = query.gt("id", afterId);
-      const { data, count, error } = await query;
-      signal.throwIfAborted();
-      if (error) throw error;
-      if (!data.length) break;
-      if (!afterId) total = count;
-      books.push(...data);
-      afterId = data.at(-1).id;
-    } while (total === null || books.length < total);
+    const { books, settings, version } = await readSnapshot(signal);
+    signal.throwIfAborted();
+    if (!Array.isArray(books) || !Array.isArray(settings) || !version) throw new Error("Réponse incomplète");
+    const row = Object.fromEntries(settings.map(({ key, value }) => [key, value]));
+    const practical = {
+      hours: row.library_hours ?? "{}",
+      isClosed: row.library_is_closed === "true",
+      closedMsg: row.library_closed_message === "EMPTY" ? "" : row.library_closed_message ?? "",
+    };
+    writePracticalInfo(practical).catch(() => {});
     writePublicCatalogue(books).catch(() => {});
-    return { data: books, offline: false };
+    return { data: books, practical, version, offline: false };
   } catch (error) {
     signal.throwIfAborted();
-    const cached = await readPublicCatalogue().catch(() => null);
-    if (cached) return { data: cached, offline: true };
+    const [cached, practical] = await Promise.all([
+      readPublicCatalogue().catch(() => null), readPracticalInfo().catch(() => null),
+    ]);
+    if (cached) return { data: cached, practical, offline: true };
     throw error;
   }
 }
@@ -75,37 +68,11 @@ async function fetchPublicCatalogue({ signal }) {
 /* ─── Helpers statut ────────────────────────────────────────────── */
 
 const STATUT_CONFIG = {
-  disponible: {
-    label: "Disponible",
-    dot: "bg-emerald-950",
-    badge: "bg-emerald-400 text-emerald-950 border border-emerald-200 shadow-md shadow-emerald-950/30",
-    pill: "bg-green-500/10 border-green-500/20 text-green-400",
-    Icon: CheckCircle,
-  },
-  emprunte: {
-    label: "Emprunté",
-    dot: "bg-red-950",
-    badge: "bg-red-400 text-red-950 border border-red-200 shadow-md shadow-red-950/30",
-    pill: "bg-red-500/10 border-red-500/20 text-red-400",
-    Icon: XCircle,
-  },
-  reserve: {
-    label: "Réservé",
-    dot: "bg-amber-950",
-    badge: "bg-amber-400 text-amber-950 border border-amber-200 shadow-md shadow-amber-950/30",
-    pill: "bg-yellow-500/10 border-yellow-500/20 text-yellow-400",
-    Icon: Clock,
-  },
-  perdu: {
-    label: "Perdu",
-    pill: "book-status book-status--perdu",
-    Icon: XCircle,
-  },
-  en_reparation: {
-    label: "En réparation",
-    pill: "book-status book-status--en_reparation",
-    Icon: AlertTriangle,
-  },
+  disponible: { label: "Disponible", Icon: CheckCircle },
+  emprunte: { label: "Emprunté", Icon: XCircle },
+  reserve: { label: "Réservé", Icon: Clock },
+  perdu: { label: "Perdu", Icon: XCircle },
+  en_reparation: { label: "En réparation", Icon: AlertTriangle },
 };
 
 /* ─── Badge statut ──────────────────────────────────────────────── */
@@ -156,8 +123,12 @@ function BookListRowSkeleton() {
 function useBookCover(livre) {
   const src = useMemo(() => coverUrl(livre), [livre]);
   const [failedUrl, setFailedUrl] = useState(null);
+  const retried = useRef(null);
   useEffect(() => {
-    if (!failedUrl) return;
+    if (!failedUrl) {
+      if (retried.current !== src) retried.current = null;
+      return;
+    }
     if (failedUrl !== src) {
       setFailedUrl(null);
       return;
@@ -167,8 +138,17 @@ function useBookCover(livre) {
     let timer;
     const retry = () => {
       clearTimeout(timer);
+      retried.current = src;
       timer = setTimeout(() => setFailedUrl(null), 800);
     };
+    // Une coupure du service d’images ne déclenche pas forcément « online ».
+    // Un seul essai différé par URL évite une boucle sur les vraies absences.
+    if (navigator.onLine && retried.current !== src) {
+      timer = setTimeout(() => {
+        retried.current = src;
+        setFailedUrl(null);
+      }, 2100 + Math.random() * 500);
+    }
     window.addEventListener("online", retry);
     return () => {
       clearTimeout(timer);
@@ -204,7 +184,7 @@ function BookListRow({ livre, onClick, priority = false }) {
             alt=""
             loading={priority ? "eager" : "lazy"}
             decoding="async"
-            className="h-full w-full object-cover"
+            className="h-full w-full object-contain"
           />
         ) : (
           <BookOpen className="w-4 h-4 text-biblio-muted/30" />
@@ -292,7 +272,8 @@ function BookCard({ livre, onClick, priority = false }) {
 
 /* ─── Modal détail livre ────────────────────────────────────────── */
 
-function BookModal({ livre, onClose, onRestoreFocus }) {
+function BookModal({ livre, offline, onClose, onRestoreFocus }) {
+  const reduceMotion = useReducedMotion();
   const cover = useBookCover(livre);
   const isPresent = useIsPresent();
   const statut = getStatut(livre);
@@ -320,10 +301,10 @@ function BookModal({ livre, onClose, onRestoreFocus }) {
     <Dialog.Root open={isPresent} onOpenChange={(open) => { if (!open) onClose(); }}>
       <Dialog.Portal forceMount>
       <Dialog.Overlay asChild>
-        <m.div className="library-dialog-overlay" {...backdropMotion} />
+        <m.div className="library-dialog-overlay" {...(reduceMotion ? {} : backdropMotion)} />
       </Dialog.Overlay>
       <Dialog.Content asChild aria-describedby={undefined} onCloseAutoFocus={onRestoreFocus}>
-        <m.div className="library-dialog" {...dialogMotion} inert={isPresent ? undefined : ""}>
+        <m.div className="library-dialog" {...(reduceMotion ? {} : dialogMotion)} inert={isPresent ? undefined : ""}>
         {/* Bouton fermer */}
         <Dialog.Close asChild>
         <button
@@ -343,7 +324,7 @@ function BookModal({ livre, onClose, onRestoreFocus }) {
                   {...cover}
                   alt={livre.titre}
                   decoding="async"
-                  className="h-full w-full object-cover"
+                  className="h-full w-full object-contain"
                 />
               ) : (
                 <BookOpen className="w-16 h-16 text-biblio-muted/20" />
@@ -355,12 +336,17 @@ function BookModal({ livre, onClose, onRestoreFocus }) {
           <div className="flex-1 flex flex-col gap-4 min-w-0">
             {/* Statut pill */}
             <div
-              className={`inline-flex items-center gap-2 self-start px-3 py-1.5 rounded-lg border text-sm font-medium ${c.pill}`}
+              className={`inline-flex items-center gap-2 self-start px-3 py-1.5 rounded-lg border text-sm font-medium book-status book-status--${statut}`}
             >
               <Icon className="w-4 h-4" />
               {c.label}
             </div>
 
+            {offline && (
+              <p role="status" className="text-sm font-medium text-biblio-text">
+                Hors connexion · disponibilité à confirmer auprès de la bibliothèque.
+              </p>
+            )}
             {/* Titre */}
             <div>
               <Dialog.Title asChild><h2 className="text-xl font-bold text-biblio-text leading-tight">
@@ -413,6 +399,15 @@ function BookModal({ livre, onClose, onRestoreFocus }) {
                   </div>
                 </div>
               )}
+              {livre.editeur && (
+                <div className="flex items-start gap-2">
+                  <Building2 className="w-4 h-4 text-biblio-accent mt-0.5 flex-shrink-0" />
+                  <div>
+                    <p className="text-xs text-biblio-muted">Éditeur</p>
+                    <p className="text-sm text-biblio-text">{livre.editeur}</p>
+                  </div>
+                </div>
+              )}
               {livre.emplacement && (
                 <div className="flex items-start gap-2">
                   <BookOpen className="w-4 h-4 text-biblio-accent mt-0.5 flex-shrink-0" />
@@ -455,9 +450,9 @@ function BookModal({ livre, onClose, onRestoreFocus }) {
         {/* Résumé */}
         {(livre.resume || livre.description) && (
           <div className="px-6 pb-5 border-t border-white/5 pt-4">
-            <h4 className="text-sm font-semibold text-biblio-text mb-2">
+            <h3 className="text-sm font-semibold text-biblio-text mb-2">
               Résumé
-            </h4>
+            </h3>
             <p className="text-sm text-biblio-muted leading-relaxed">
               {livre.resume || livre.description}
             </p>
@@ -530,13 +525,13 @@ function formatHeure(str) {
 
 /* ─── Horaires partagés ─────────────────────────────────────────── */
 
-function useLibraryHoursStatus() {
-  const [hoursMap, setHoursMap] = useState(null); // { lundi: {ouvert,debut,fin}, ... }
-  const [isClosed, setIsClosed] = useState(false);
-  const [closedMsg, setClosedMsg] = useState("");
+function useLibraryHoursStatus(practical, loading, stale) {
   const [now, setNow] = useState(() => new Date());
-  const [loading, setLoading] = useState(true);
-  const [stale, setStale] = useState(false);
+  const isClosed = Boolean(practical?.isClosed);
+  const closedMsg = practical?.closedMsg || "";
+  const hoursMap = useMemo(() => {
+    try { return JSON.parse(practical?.hours || "{}") || {}; } catch { return {}; }
+  }, [practical?.hours]);
 
   // La bibliothèque suit l'heure de Bruxelles, même si le visiteur est en voyage.
   useEffect(() => {
@@ -551,70 +546,6 @@ function useLibraryHoursStatus() {
     return () => {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", tick);
-    };
-  }, []);
-
-  /* Les horaires sont relus dans la vue publique à chaque changement pertinent. */
-  useEffect(() => {
-    let cancelled = false;
-    let revision = 0;
-
-    const fetchAll = async () => {
-      const request = ++revision;
-      try {
-        const { data, error } = await supabase
-          .from("bibli_public_settings")
-          .select("key,value")
-          .in("key", HOURS_KEYS);
-        if (error) throw error;
-
-        if (!cancelled && request === revision && data) {
-          setStale(false);
-          const row = Object.fromEntries(data.map((r) => [r.key, r.value]));
-          const practical = {
-            hours: row.library_hours ?? "{}",
-            isClosed: row.library_is_closed === "true",
-            closedMsg: row.library_closed_message === "EMPTY" ? "" : row.library_closed_message ?? "",
-          };
-          writePracticalInfo(practical).catch(() => {});
-
-          // Horaires JSON
-          try {
-            const parsed = JSON.parse(row.library_hours ?? "{}");
-            setHoursMap(parsed);
-          } catch {
-            setHoursMap({});
-          }
-
-          // Fermeture exceptionnelle
-          setIsClosed(practical.isClosed);
-
-          // Message
-          setClosedMsg(practical.closedMsg);
-        }
-      } catch {
-        const cached = await readPracticalInfo().catch(() => null);
-        if (cancelled || request !== revision) return;
-        setStale(true);
-        if (cached) {
-          try { setHoursMap(JSON.parse(cached.hours || "{}")); } catch { setHoursMap({}); }
-          setIsClosed(Boolean(cached.isClosed));
-          setClosedMsg(cached.closedMsg || "");
-        }
-      } finally {
-        if (!cancelled && request === revision) setLoading(false);
-      }
-    };
-
-    fetchAll();
-    const stop = watchPublicTable({
-      topic: "public-hours-live", table: "bibli_settings", refresh: fetchAll,
-      accepts: change => HOURS_KEYS.includes(change.new?.key ?? change.old?.key),
-    });
-
-    return () => {
-      cancelled = true;
-      stop();
     };
   }, []);
 
@@ -700,7 +631,7 @@ function HorairesSection({ status }) {
                 />
                 {isOpen ? "Ouvert" : "Fermé"}
                 {prochainEvenement && (
-                  <span className="font-normal opacity-75 hidden sm:inline">
+                  <span className="font-normal hidden sm:inline">
                     &nbsp;·&nbsp;
                     {prochainEvenement.type === "ferme"
                       ? `jusqu'à ${prochainEvenement.heure}`
@@ -738,7 +669,7 @@ function HorairesSection({ status }) {
                     Fermeture exceptionnelle
                   </p>
                   {closedMsg && (
-                    <p className="text-sm text-red-300/80 mt-0.5 leading-relaxed">
+                    <p className="text-sm text-biblio-text mt-0.5 leading-relaxed break-words">
                       {closedMsg}
                     </p>
                   )}
@@ -989,6 +920,10 @@ function App() {
   const [showFilters, setShowFilters] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
   const livreSelectionne = selectedId && livres.find(livre => livre.id === selectedId);
+  // Une suppression reçue en direct doit fermer définitivement la fiche ouverte.
+  useEffect(() => {
+    if (selectedId && !livreSelectionne) setSelectedId(null);
+  }, [selectedId, livreSelectionne]);
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [vue, setVue] = useState(() => readPreference("vue", "grille", "liste"));
   const [theme, setTheme] = useState(() => readPreference("theme", "light", "dark"));
@@ -996,7 +931,8 @@ function App() {
   const [installPrompt, setInstallPrompt] = useState(null);
   const searchRef = useRef(null);
   const bookTrigger = useRef(null);
-  const hoursStatus = useLibraryHoursStatus();
+  const [live, setLive] = useState(false);
+  const hoursStatus = useLibraryHoursStatus(catalogueResult?.practical, loading, offlineCatalogue || catalogueError);
   const [pageView, setPageView] = useState(() =>
     window.location.hash === "#horaires" ? "horaires" : "catalogue",
   );
@@ -1036,6 +972,8 @@ function App() {
   /* ── PWA install prompt ── */
   useEffect(() => {
     const handler = (e) => {
+      // Sur téléphone, le navigateur garde son invitation native à l’installation.
+      if (!window.matchMedia("(min-width: 640px)").matches) return;
       e.preventDefault();
       setInstallPrompt(e);
     };
@@ -1072,10 +1010,10 @@ function App() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
-  /* ── Catalogue live : Query gère le cache, Realtime invalide la requête ── */
-  useEffect(() => watchPublicTable({
-    topic: "public-books-live", table: "bibli_livres", broadcast: "catalogue_changed",
-    refresh: () => queryClient.invalidateQueries({ queryKey: ["public-catalogue"] }),
+  useEffect(() => watchCatalogue({
+    currentVersion: () => queryClient.getQueryData(["public-catalogue"])?.version,
+    refresh: () => queryClient.invalidateQueries({ queryKey: ["public-catalogue"] }, { cancelRefetch: false }),
+    setLive,
   }), [queryClient]);
 
 
@@ -1096,6 +1034,18 @@ function App() {
     [livres],
   );
 
+  // Un thème, une langue ou une année peuvent disparaître pendant la consultation.
+  useEffect(() => {
+    if (!catalogueResult) return;
+    setFiltres(previous => {
+      const categorie = categories.includes(previous.categorie) ? previous.categorie : "";
+      const langue = langues.includes(previous.langue) ? previous.langue : "";
+      const annee = annees.some(value => String(value) === previous.annee) ? previous.annee : "";
+      if (categorie === previous.categorie && langue === previous.langue && annee === previous.annee) return previous;
+      return { ...previous, categorie, langue, annee };
+    });
+  }, [categories, langues, annees, catalogueResult]);
+
   /* ── Filtrage + tri ── */
   const index = useMemo(() => indexCatalogue(livres), [livres]);
   const livresFiltres = useMemo(
@@ -1106,8 +1056,13 @@ function App() {
   const expanded = showSuggestions && suggestions.length > 0;
   const activeOption = expanded && suggestions[suggestionIndex];
 
+  const homonyms = useMemo(() => ambiguousEditions(livres), [livres]);
+
   function chooseSuggestion(book) {
-    setRecherche(book.titre);
+    // Une suggestion homonyme doit conduire à l’édition choisie, même hors de la première page.
+    const distinct = homonyms.has(book.id);
+    setRecherche(distinct && book.isbn ? book.isbn : book.titre);
+    if (distinct && !book.isbn) openBook(book, searchRef.current);
     setShowSuggestions(false);
     setSuggestionIndex(-1);
   }
@@ -1167,7 +1122,7 @@ function App() {
   return (
     <div className="public-shell min-h-dvh overflow-x-hidden flex flex-col">
       {offlineCatalogue && pageView === "catalogue" && (
-        <div className="bg-amber-500/15 border-b border-amber-400/30 px-4 py-2 text-center text-xs font-medium text-amber-200" role="status">
+        <div className="book-status book-status--reserve px-4 py-2 text-center text-xs font-medium" role="status">
           Mode hors connexion : catalogue enregistré sur cet appareil. Les données peuvent être anciennes.
         </div>
       )}
@@ -1182,7 +1137,9 @@ function App() {
               aria-label="Retour au catalogue Bibl'ESI"
             >
               <img
-                src={theme === "light" ? "/images/brand/logo-light.png" : "/images/brand/logo-dark.png"}
+                src={theme === "light" ? "/images/brand/logo-light-156.webp" : "/images/brand/logo-dark-156.webp"}
+                width={theme === "light" ? 468 : 428}
+                height={156}
                 alt="Bibl'ESI"
                 className="h-9 w-auto flex-shrink-0 sm:h-10"
               />
@@ -1274,13 +1231,13 @@ function App() {
           <m.div key="catalogue-intro" {...(reduceMotion ? {} : pageMotion)}>
             <section className="public-hero" aria-label="Bienvenue à la bibliothèque">
               <div>
-                <p className="library-eyebrow">Bibliothèque étudiante · ESI</p>
-                <h1>À chaque envie,<br /><em>un nouveau livre.</em></h1>
-                <p>Le catalogue de Bibl’ESI, à portée de main.<br />Explorez les ouvrages et retrouvez votre prochaine lecture.</p>
+                <h1>À chaque envie,{" "}<em>un nouveau livre.</em></h1>
               </div>
-              {!offlineCatalogue && !catalogueError && catalogueResult && (
-                <div className="public-hero-index"><span className="library-live-dot" aria-hidden="true" /><span>Disponibilités mises à jour en direct</span></div>
-              )}
+              <div className="public-hero-index" aria-live="polite">
+                {live && !offlineCatalogue && !catalogueError && catalogueResult ? (
+                  <><span className="library-live-dot" aria-hidden="true" />Disponibilités en direct</>
+                ) : loading ? "Chargement du catalogue…" : offlineCatalogue ? "Dernière copie enregistrée" : catalogueError ? "Connexion interrompue" : "Actualisation périodique"}
+              </div>
             </section>
                 <div className="public-controls mt-3 flex w-full flex-col gap-2 sm:flex-row sm:items-center">
                   {/* Recherche avec autocomplete */}
@@ -1331,7 +1288,7 @@ function App() {
                         id="book-suggestions"
                         role="listbox"
                         aria-label="Suggestions de livres"
-                        {...popoverMotion}
+                        {...(reduceMotion ? {} : popoverMotion)}
                         className="absolute top-full left-0 right-0 mt-1 bg-biblio-card border border-white/10 rounded-xl shadow-2xl z-50 overflow-y-auto max-h-[45dvh]"
                       >
                         {suggestions.map((s, index) => (
@@ -1347,9 +1304,10 @@ function App() {
                             <p className="text-sm text-biblio-text leading-tight">
                               {s.titre}
                             </p>
-                            {s.auteur && (
-                              <p className="text-xs text-biblio-muted">
-                                {s.auteur}
+                            {s.auteur && <p className="text-xs text-biblio-muted line-clamp-2">{s.auteur}</p>}
+                            {homonyms.has(s.id) && (
+                              <p className="text-xs text-biblio-muted break-words">
+                                {[s.sous_titre, s.editeur, s.annee, s.isbn && "ISBN " + s.isbn, shelfLabel(s.emplacement)].filter(Boolean).join(" · ")}
                               </p>
                             )}
                           </div>
@@ -1538,17 +1496,11 @@ function App() {
         <HorairesPage key="horaires" status={hoursStatus} onBack={goToCatalogue} />
       ) : (
       <PublicScreen key="catalogue" name="catalogue" className="public-main w-full max-w-7xl mx-auto px-4 sm:px-6 py-6 pb-28 flex-1">
-        {categories.length > 0 && !recherche && !hasActiveFilters && (
-          <section className="public-explore mb-6" aria-label="Explorer le catalogue par catégorie">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="text-sm font-bold text-biblio-text">Explorer le catalogue</p>
-                <p className="mt-0.5 text-xs text-biblio-muted">Choisissez un thème pour affiner votre recherche.</p>
-              </div>
-              <span className="hidden text-xs font-medium text-biblio-muted sm:block">{livres.length} titres</span>
-            </div>
-            <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
-              {categories.slice(0, 10).map((categorie) => (
+        {(loading || categories.length > 0) && !recherche && !hasActiveFilters && (
+          <section className="public-explore" aria-label="Explorer le catalogue par catégorie" aria-busy={loading}>
+            <div className="flex items-center gap-2">
+              {loading && <div aria-hidden="true" className="theme-loading" />}
+              {categories.map((categorie) => (
                 <button
                   key={categorie}
                   type="button"
@@ -1559,10 +1511,10 @@ function App() {
                   <span>{categorie}</span>
                 </button>
               ))}
-              <button type="button" className="public-all-themes sm:hidden" onClick={() => {
+              {!loading && <button type="button" className="public-all-themes" onClick={() => {
                 setShowFilters(true);
                 requestAnimationFrame(() => document.querySelector('[aria-label="Filtres"]')?.scrollIntoView({ block: "center", behavior: "auto" }));
-              }}>Tous les thèmes →</button>
+              }}>Tous les thèmes →</button>}
             </div>
           </section>
         )}
@@ -1574,9 +1526,9 @@ function App() {
             <BookOpen className="w-4 h-4 flex-shrink-0" />
             <span className="truncate" aria-live="polite" aria-atomic="true">
               <span className="text-biblio-text font-medium">
-                {livresFiltres.length}
+                {loading ? "Chargement…" : livresFiltres.length}
               </span>{" "}
-              livre{livresFiltres.length !== 1 ? "s" : ""}
+              {!loading && (livresFiltres.length === 1 ? "livre" : "livres")}
               {recherche && ` pour "${recherche}"`}
               {livresFiltres.length > 0 && (
                 <span className="ml-2 text-biblio-muted/60">
@@ -1723,7 +1675,7 @@ function App() {
       <AnimatePresence initial={false}>
       {showScrollTop && (
         <m.button
-          {...popoverMotion}
+          {...(reduceMotion ? {} : popoverMotion)}
           onClick={() => window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" })}
           className="fixed bottom-6 right-6 z-40 p-3 rounded-full bg-biblio-accent hover:bg-biblio-accent-hover text-white shadow-lg"
           aria-label="Remonter en haut"
@@ -1739,10 +1691,13 @@ function App() {
         <BookModal
           key={livreSelectionne.id}
           livre={livreSelectionne}
+          offline={offlineCatalogue}
           onClose={() => setSelectedId(null)}
           onRestoreFocus={(event) => {
             event.preventDefault();
-            if (bookTrigger.current?.isConnected) bookTrigger.current.focus({ preventScroll: true });
+            const trigger = bookTrigger.current;
+            const target = trigger?.isConnected && !trigger.closest("[inert]") ? trigger : searchRef.current;
+            target?.focus({ preventScroll: true });
           }}
         />
       )}
@@ -1759,6 +1714,7 @@ if (import.meta.env.DEV) {
     titre: PropTypes.string.isRequired,
     sous_titre: PropTypes.string,
     auteur: PropTypes.string,
+    editeur: PropTypes.string,
     categorie: PropTypes.string,
     couverture_url: PropTypes.string,
     annee: PropTypes.number,
@@ -1796,7 +1752,7 @@ if (import.meta.env.DEV) {
   StatutBadge.propTypes = { livre: book };
   BookListRow.propTypes = bookCard;
   BookCard.propTypes = bookCard;
-  BookModal.propTypes = { livre: book, onClose: PropTypes.func.isRequired, onRestoreFocus: PropTypes.func };
+  BookModal.propTypes = { livre: book, offline: PropTypes.bool, onClose: PropTypes.func.isRequired, onRestoreFocus: PropTypes.func };
   HorairesSection.propTypes = { status: hoursStatus };
   HorairesPage.propTypes = { status: hoursStatus, onBack: PropTypes.func.isRequired };
   PublicScreen.propTypes = { name: PropTypes.string.isRequired, className: PropTypes.string, children: PropTypes.node };
